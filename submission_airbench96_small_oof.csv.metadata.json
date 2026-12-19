@@ -1,0 +1,26 @@
+{
+  "checkpoint": {
+    "checkpoint": "runs\\hard_examples\\20261219T220520Z_18b94160\\96-small\\final.pt",
+    "sha256": "330be4997fec4a8c9a07bab92ef928cf7a1b49162df84b261758c291c6bc48f6",
+    "split_sha256": "e15fea2afc2232f005d210052c9f5dbf341af1c4568e2bf16a6dd9b52d57788f"
+  },
+  "submission": {
+    "path": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\submission_airbench96_small_oof.csv",
+    "sha256": "b3a73d4e7f95d936e80477fe441ffb56ea01ae1b2a6a9054a0966251fb5a9f13",
+    "prediction_count": 2000
+  },
+  "template_sha256": "cebfb63a66add8fcd0d6479f246c9ced4613b0fd19536d472e342e7f6954944e",
+  "tta": 2,
+  "class_names": [
+    "airplane",
+    "automobile",
+    "bird",
+    "cat",
+    "deer",
+    "dog",
+    "frog",
+    "horse",
+    "ship",
+    "truck"
+  ]
+}
