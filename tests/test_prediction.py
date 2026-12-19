@@ -70,6 +70,39 @@ class PredictionTest(unittest.TestCase):
             predict.parse_args([])
         self.assertEqual(error.exception.code, 2)
 
+    def test_deep_run_uses_its_selected_checkpoint_normalization_and_tta(self):
+        for path in self.images.glob("*.png"):
+            with Image.open(path) as image:
+                resized = image.resize((32, 32))
+            resized.save(path)
+        run = self.directory / "research_run"
+        run.mkdir()
+        weights = run / "best_deep_avg.pt"
+        torch.save({"model": {}, "epoch": 53}, weights)
+        (run / "config.json").write_text(json.dumps({
+            "model_name": "DeepAvgResNet", "mean": [0.5] * 3, "std": [0.25] * 3,
+            "parameters": 0, "tta": 1,
+        }), encoding="utf-8")
+        (run / "summary.json").write_text(json.dumps({
+            "checkpoint_sha256": predict.file_sha256(weights),
+            "best": {"epoch": 53, "clean": {"accuracy": 0.9516}},
+        }), encoding="utf-8")
+        args = ["--run-dir", str(run), "--images", str(self.images),
+                "--sample-submission", str(self.template), "--output", str(self.output)]
+        model = TinyModel()
+        with patch("deep_avg_model.DeepAvgResNet", return_value=model), \
+                patch.object(torch.cuda, "is_available", return_value=False), \
+                patch.object(torch.backends.mps, "is_available", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()):
+            predict.main(args)
+        self.assertEqual(len(model.received), 2)
+        self.assertEqual(self.output.read_text(encoding="utf-8").splitlines(),
+                         ["id,label", "105,4", "42,2", "7,0"])
+        metadata = json.loads(self.output.with_name(self.output.name + ".metadata.json").read_text(encoding="utf-8"))
+        self.assertEqual(metadata["checkpoint"]["epoch"], 53)
+        self.assertEqual(metadata["checkpoint"]["config"]["tta"], 1)
+        self.assertEqual(predict.parse_args(["--run-dir", str(run)]).output, Path("submission_deep_avg.csv"))
+
     def test_unordered_noncontiguous_ids_follow_template_and_record_provenance(self):
         model = self.run_prediction()
         with self.output.open(newline="", encoding="utf-8") as file:

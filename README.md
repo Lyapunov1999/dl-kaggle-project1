@@ -75,3 +75,23 @@ python train_accuracy.py evaluate-test --run $run
 模型使用不到 500 万参数的残差结构，训练方案参考
 [Airbench96](https://github.com/KellerJordan/cifar10-airbench/blob/master/legacy/airbench96.py)，
 不下载数据，也不使用预训练权重。
+
+## 四阶段研究模型：权重与提交
+
+四阶段平均池化 ResNet（4,055,674 个参数）的结构在 [deep_avg_model.py](./deep_avg_model.py)，
+训练入口在 [train_deep_avg.py](./train_deep_avg.py)。上一轮的
+[最佳权重](./outputs/private_research/20261219T033624Z_cee8c3af/best_deep_avg.pt)
+和运行记录仍在本地实验目录；`outputs/` 被 Git 忽略，所以它们不会出现在 `git status`。
+
+从项目根目录运行，使用第 53 轮的最佳权重和该次实验的预处理配置写出独立提交文件：
+
+```powershell
+python predict.py --run-dir outputs/private_research/20261219T033624Z_cee8c3af --output submission_deep_avg.csv
+```
+
+如需重跑研究训练，先安装额外依赖 `scikit-learn`，并保留用来固定相似验证样本的原模型运行目录
+[`runs/accuracy/20261219T024519Z_bec509ad`](./runs/accuracy/20261219T024519Z_bec509ad)，
+再运行 `python train_deep_avg.py --epochs 60 --batch-size 512`。
+
+这个实验模型的本地验证准确率为 **95.16%**，在预先固定的 625 张竞赛相似验证图上为
+**91.20%**，两项均低于原模型（96.16%、93.28%）。这些是本地开发指标，不是 Kaggle 私榜分数。

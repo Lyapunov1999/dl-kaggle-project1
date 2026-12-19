@@ -1,4 +1,4 @@
-"""Predict test_images with a trained SmallResNet and write a Kaggle CSV."""
+"""Predict test_images with a trained residual model and write a Kaggle CSV."""
 
 import argparse
 import csv
@@ -12,6 +12,7 @@ import torch
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 from torch.torch_version import TorchVersion
+from torchvision.transforms.functional import pil_to_tensor
 
 from data import CLASS_NAMES, MEAN, STD, make_eval_transform
 from model import SmallResNet
@@ -41,10 +42,11 @@ class TestImages(Dataset):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, required=True,
-                        help="Explicit checkpoint from the training run to submit")
+    weights = parser.add_mutually_exclusive_group(required=True)
+    weights.add_argument("--checkpoint", type=Path, help="Checkpoint from a SmallResNet run")
+    weights.add_argument("--run-dir", type=Path, help="Completed four-stage DeepAvgResNet run directory")
     parser.add_argument("--images", type=Path, default=Path("test_images"))
-    parser.add_argument("--output", type=Path, default=Path("submission.csv"))
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--sample-submission", type=Path, default=Path("sample_submission.csv"),
                         help="Template defining the exact test IDs and their output order")
     parser.add_argument("--batch-size", type=int, default=256)
@@ -58,6 +60,10 @@ def parse_args(argv=None):
         parser.error("batch-size must be positive and workers cannot be negative")
     if not args.id_column or not args.label_column or args.id_column == args.label_column:
         parser.error("id-column and label-column must be distinct, nonempty names")
+    if args.run_dir is not None:
+        args.checkpoint = args.run_dir / "best_deep_avg.pt"
+    if args.output is None:
+        args.output = Path("submission_deep_avg.csv" if args.run_dir is not None else "submission.csv")
     return args
 
 
@@ -127,19 +133,58 @@ def validate_output_paths(output, metadata_path, protected_paths):
                 raise ValueError(f"Output would overwrite an input file: {destination} -> {source}")
 
 
+def read_deep_run(run_dir, checkpoint_path):
+    """Recover normalization and provenance from the run that selected the weights."""
+    config_path, summary_path = run_dir / "config.json", run_dir / "summary.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    if config.get("model_name", "DeepAvgResNet") != "DeepAvgResNet":
+        raise ValueError(f"Not a DeepAvgResNet run: {run_dir}")
+    if summary["checkpoint_sha256"] != file_sha256(checkpoint_path):
+        raise ValueError(f"DeepAvgResNet checkpoint hash mismatch: {checkpoint_path}")
+
+    protected_paths = [config_path, summary_path]
+    if "mean" not in config or "std" not in config:
+        # The first local four-stage experiment recorded normalization in its reference run.
+        base_path = Path(config["base_run"]) / "config.json"
+        base = json.loads(base_path.read_text(encoding="utf-8"))
+        config = {**base, **config}
+        protected_paths.append(base_path)
+    if config.get("tta") not in (0, 1, 2):
+        raise ValueError("DeepAvgResNet config must specify a valid TTA level (0, 1 or 2)")
+    config["model_name"] = "DeepAvgResNet"
+    config["data"] = {"mean": config["mean"], "std": config["std"]}
+    return config, summary["best"], protected_paths
+
+
+def deep_pixels(image):
+    if image.size != (32, 32):
+        raise ValueError(f"DeepAvgResNet expects a 32x32 test image, got {image.size}")
+    return pil_to_tensor(image)
+
+
 def main(argv=None):
     args = parse_args(argv)
     columns, template_rows = read_template(args.sample_submission, args.id_column, args.label_column)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+    protected_paths = []
+    if args.run_dir is not None:
+        deep_config, selected, protected_paths = read_deep_run(args.run_dir, args.checkpoint)
     # train.py records torch.__version__ in the checkpoint config.
     with torch.serialization.safe_globals([TorchVersion]):
         checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+    if args.run_dir is not None:
+        if checkpoint.get("epoch") != selected["epoch"]:
+            raise ValueError("DeepAvgResNet checkpoint epoch does not match the selected epoch")
+        checkpoint["config"] = deep_config
+        checkpoint["val_acc"] = selected["clean"]["accuracy"]
     mean, std = checkpoint_normalization(checkpoint)
-    images = TestImages(args.images, transform=make_eval_transform(mean=mean, std=std))
+    transform = deep_pixels if args.run_dir is not None else make_eval_transform(mean=mean, std=std)
+    images = TestImages(args.images, transform=transform)
     validate_image_ids(images, template_rows)
     metadata_path = args.output.with_name(args.output.name + ".metadata.json")
-    protected_paths = [args.checkpoint, args.sample_submission, Path.cwd() / "train_labels.csv", *images.paths]
+    protected_paths.extend([args.checkpoint, args.sample_submission, Path.cwd() / "train_labels.csv", *images.paths])
     recorded_labels = checkpoint.get("config", {}).get("labels")
     if recorded_labels:
         protected_paths.append(Path(recorded_labels))
@@ -150,10 +195,28 @@ def main(argv=None):
         raise ValueError("Checkpoint class_names must contain ten unique class names")
     print(f"Checkpoint: {args.checkpoint.resolve()} | epoch: {checkpoint.get('epoch', 'unknown')} | "
           f"saved validation accuracy: {checkpoint.get('val_acc', 'unknown')}")
-    model_config = checkpoint.get("config", {}).get("model", {})
-    # Checkpoints predating architecture metadata use the original smaller model.
-    model = SmallResNet(widths=model_config.get("widths", (32, 64, 128, 256)),
-                        blocks=model_config.get("blocks", (2, 2, 2, 2))).to(device)
+    if args.run_dir is not None:
+        from deep_avg_model import DeepAvgResNet
+        from fast_cifar import evaluation_logits
+        from train_accuracy import inference_context, normalize
+
+        model = DeepAvgResNet().to(device=device, memory_format=torch.channels_last)
+        if sum(p.numel() for p in model.parameters()) != deep_config["parameters"]:
+            raise ValueError("DeepAvgResNet model does not match the recorded parameter count")
+
+        def infer(batch):
+            pixels = normalize(batch, device, mean, std)
+            with inference_context(device):
+                return evaluation_logits(model, pixels, tta=deep_config["tta"])
+    else:
+        model_config = checkpoint.get("config", {}).get("model", {})
+        # Checkpoints predating architecture metadata use the original smaller model.
+        model = SmallResNet(widths=model_config.get("widths", (32, 64, 128, 256)),
+                            blocks=model_config.get("blocks", (2, 2, 2, 2))).to(device)
+
+        def infer(batch):
+            return model(batch.to(device, non_blocking=True))
+
     model.load_state_dict(checkpoint["model"])
     model.eval()
     loader = DataLoader(images, batch_size=args.batch_size, shuffle=False, num_workers=args.workers,
@@ -162,7 +225,7 @@ def main(argv=None):
     predictions = []
     with torch.inference_mode():
         for batch in loader:
-            labels = model(batch.to(device, non_blocking=True)).argmax(dim=1).cpu().tolist()
+            labels = infer(batch).argmax(dim=1).cpu().tolist()
             predictions.extend(labels)
 
     predictions_by_id = dict(zip(images.ids, predictions, strict=True))
