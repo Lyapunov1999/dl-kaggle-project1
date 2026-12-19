@@ -1,5 +1,43 @@
 # CIFAR-10 训练实验
 
+## Airbench 94 / 95 / 96 原版网络对照
+
+[训练入口](./train_airbench.py)使用 Keller Jordan 的 [CIFAR-10 Airbench](https://github.com/KellerJordan/cifar10-airbench/tree/4c1b6d1e3889b037efadcfd5c0ea65b246592362)（MIT，[论文](https://arxiv.org/abs/2404.00498)）网络、GPU 增强和训练循环。这里的 94 / 95 / 96 是**配方名**，不是本项目成绩。用论文版 Nesterov SGD 而非后来的 Muon；96 显式采用原论文脚本的 10% warmup、末端学习率为 0。只用课程数据从头训练，按 seed 42 分层切分 45,000 / 2,500 / 2,500，均值、标准差及白化只用训练划分。训练种子 2026，batch 1,024，按上游做法丢弃不足一个 batch 的尾部，固定最终步权重，不按留出集选模。
+
+| 配方 | 宽度 | 轮数 | 平移 / Cutout | 课程要求 |
+| --- | --- | ---: | --- | --- |
+| 94 | 64 / 256 / 256 | 9.9 | 2 / 无 | 无残差跳连，仅对照 |
+| 95 | 128 / 384 / 384 | 15 | 2 / 无 | 无残差跳连，仅对照 |
+| 96 | 128 / 384 / 512 | 37 | 4 / 12 | 超过 500 万参数，仅对照 |
+| 96-small | 128 / 256 / 352 | 37 | 4 / 12 | 保留 96 的跳连，仅缩窄通道，满足参数上限 |
+
+需要 CUDA 版 PyTorch 和 torchvision。首次在新检出目录运行时，先取固定版本的上游源码，不需要下载其他数据或权重：
+
+```powershell
+git clone https://github.com/KellerJordan/cifar10-airbench.git outputs/airbench_reference
+git -C outputs/airbench_reference checkout 4c1b6d1e3889b037efadcfd5c0ea65b246592362
+python train_airbench.py
+$run = "runs/airbench_series/<替换为训练打印的运行编号>"
+python score_airbench.py --run $run
+```
+
+两个命令都可用 `--variants 94 95 96` 只运行指定型号。复核历史固定子集时，给[评估入口](./score_airbench.py)追加 `--target-like-config outputs/private_research/20261219T033624Z_cee8c3af/config.json`。每个型号独立保存最终权重、配置、逐轮记录、六视图预测 CSV 和元数据，汇总为运行目录下的 `scores.json`。不会覆盖根目录提交或上传 Kaggle。
+
+**无标签估算方法**：[Average Thresholded Confidence](https://arxiv.org/abs/2201.04234)（Garg 等，ICLR 2022）。分别用最大类别概率和负熵衡量置信度，在验证集上找出使高置信样本占比等于实测准确率的阈值，再统计全部 2,000 张竞赛图超过阈值的比例。另用 1,875 张验证图校准、在其余 625 张竞赛相似图上检查偏差。分布变化会使估算失准；两个估计值不是置信区间，更不是私榜分数。
+
+### 本次结果（单个种子，六视图）
+
+[运行记录](./runs/airbench_series/20261219T152947Z_1687471c/scores.json)中的三项本地准确率均有标签。最后两列仅估算全部竞赛图，**没有 Kaggle 私榜实测**。所有提交均为单模型，未集成。
+
+| 配方 | 总参数 | 验证 2,500 | 竞赛相似 625 | 本地留出 2,500 | ATC 最大概率 | ATC 负熵 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 94 | 1,972,792 | 93.68% | 87.68% | 94.48% | 84.90% | 83.25% |
+| 95 | 4,606,520 | 94.44% | 89.60% | 95.40% | 86.00% | 84.55% |
+| 96 | 9,918,776 | 95.84% | 92.00% | 95.84% | 85.85% | 86.75% |
+| 96-small | 4,846,648 | 95.88% | 92.32% | 96.40% | 88.60% | 87.85% |
+
+课程候选是 [96-small 提交](./runs/airbench_series/20261219T152947Z_1687471c/96-small/submission_airbench96-small.csv)。在相似子集的独立校准检查中，96-small 的 ATC 为 88.96% / 88.80%，低于实测 92.32%；不能假定竞赛图上会有相同偏差。[历史对照复核](./runs/airbench_series/20261219T152947Z_1687471c/previous_controls.json)中，交替翻转 1409 的竞赛图估计为 88.35% / 87.10%，相似子集实测为 93.76%。现有证据不足以断言新提交私榜更好。
+
 ## Airbench 单因素实验
 
 沿用 4,846,648 参数的 [FastCifarResNet](./fast_cifar.py)、训练集白化、分组 Nesterov SGD、Lookahead 和六视图验证。第一条训练命令是原方案，后面三条分别只改一个因素。相同种子不保证 CUDA 逐位复现。
