@@ -57,7 +57,7 @@ class CourseLoader(utils.CifarLoader):
         self.shuffle = self.drop_last = self.altflip = bool(aug)
 
 
-def fit(run, variant, training, validation, mean, std, seed):
+def fit(run, variant, training, validation, mean, std, seed, *, regmixup=False):
     torch.manual_seed(seed)
     hyp = RECIPES[variant].hyp
     opt = hyp["opt"]
@@ -78,6 +78,8 @@ def fit(run, variant, training, validation, mean, std, seed):
                   torch_version=str(torch.__version__), device=torch.cuda.get_device_name())
     folder = run / variant
     folder.mkdir()
+    if regmixup:
+        config.update(regmixup_alpha=20., original_loss_weight=.5, forward_batch_size=2 * loader.batch_size)
     write_json(folder / "config.json", config)
     print(f"Airbench {variant}: {params:,} parameters, {trainable:,} trainable", flush=True)
     with (folder / "metrics.csv").open("w", newline="") as file:
@@ -92,11 +94,15 @@ def fit(run, variant, training, validation, mean, std, seed):
                              values.get("tta_val_acc"), values["total_time_seconds"]])
             file.flush()
 
-        # utils.train constructs its evaluation loader internally. Never open the official test set.
-        with patch.object(utils, "CifarLoader", return_value=dev), patch.object(utils, "print_training_details", record):
-            utils.train(loader, opt["train_epochs"], opt["label_smoothing"], opt["lr"],
-                        opt["bias_scaler"], opt["momentum"], opt["weight_decay"],
-                        opt["whiten_bias_epochs"], 2, lambda: model, 0, True, lr_peak=peak, lr_end=end)
+        if regmixup:
+            from regmixup import train_paired
+            train_paired(model, loader, dev, config, writer, file)
+        else:
+            # utils.train constructs its evaluation loader internally. Never open the official test set.
+            with patch.object(utils, "CifarLoader", return_value=dev), patch.object(utils, "print_training_details", record):
+                utils.train(loader, opt["train_epochs"], opt["label_smoothing"], opt["lr"],
+                            opt["bias_scaler"], opt["momentum"], opt["weight_decay"],
+                            opt["whiten_bias_epochs"], 2, lambda: model, 0, True, lr_peak=peak, lr_end=end)
     torch.save({"model": model.state_dict(), "config": config}, folder / "final.pt")
 
 
@@ -104,7 +110,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--variants", nargs="+", choices=VARIANTS, default=VARIANTS)
     parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--regmixup", action="store_true", help="Paired clean + mixed training for --variants 96-small")
     args = parser.parse_args()
+    if args.regmixup and args.variants != ["96-small"]:
+        parser.error("--regmixup requires --variants 96-small")
     torch.set_num_threads(8)
     torch.backends.cudnn.benchmark_limit = 3
     run = make_run_dir(Path("runs/airbench_series"))
@@ -113,7 +122,7 @@ def main():
     write_json(run / "split.json", split)
     mean, std = training_normalization(training[0])
     for variant in dict.fromkeys(args.variants):
-        fit(run, variant, training, validation, mean, std, args.seed)
+        fit(run, variant, training, validation, mean, std, args.seed, regmixup=args.regmixup)
 
 
 if __name__ == "__main__":
