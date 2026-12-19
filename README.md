@@ -52,3 +52,26 @@ python -m unittest discover -s tests -v
 [audit_data.py](./audit_data.py) 使用已有的 [data/cifar-10-batches-py/](./data/cifar-10-batches-py/) 做本地像素和训练标签核对，并写入 [outputs/data_audit.json](./outputs/data_audit.json)。它不下载数据、不使用官方测试标签，也不修改任何输入。
 
 本次检查的结论和限制见 [AUDIT_REPORT.md](./AUDIT_REPORT.md)。随机划分的 validation 只衡量训练来源下的泛化能力；独立来源测试集的 Kaggle 分数可能明显更低。
+
+## 训练、验证和最终测试三项准确率
+
+[train_accuracy.py](./train_accuracy.py) 从现有的 50,000 张有标签图片按类别固定留出
+2,500 张验证图和 2,500 张最终测试图；其余 45,000 张用于从头训练。
+默认切分种子为 42，训练种子独立。不要用原先在不同划分上训练的权重评估这个最终测试集。
+
+```powershell
+python train_accuracy.py train --epochs 65 --batch-size 512 --lr 6.8 --cutout 10 --widths 128 256 352
+$run = "runs/accuracy/替换为训练输出的运行目录名"
+python train_accuracy.py evaluate-test --run $run
+```
+
+训练只按验证分数选权重，最终测试不参与训练或选模型。训练、验证均严格超过 95% 后，
+第二条命令才会用已锁定的同一权重评估最终测试。三项主分数都在完整子集上用同一套
+六视角推理（原图、平移与翻转）计算；另存不使用多视角的分数。训练期间日志中的增强训练准确率
+是另一个指标，不能当成最终训练分数。三个本地分数不代表 Kaggle 私榜分数。
+
+输出的 `split.json` 保存样本 ID 和数据哈希，`metrics.csv` 保存训练曲线，
+`selection.json` 保存冻结权重的训练/验证分数和权重哈希，`holdout_result.json` 保存最终三项分数。
+模型使用不到 500 万参数的残差结构，训练方案参考
+[Airbench96](https://github.com/KellerJordan/cifar10-airbench/blob/master/legacy/airbench96.py)，
+不下载数据，也不使用预训练权重。
