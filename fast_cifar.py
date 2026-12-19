@@ -27,11 +27,11 @@ def _normalization(channels):
 
 
 class ResidualStage(nn.Module):
-    def __init__(self, in_channels, channels):
+    def __init__(self, in_channels, channels, *, ceil_mode=False):
         super().__init__()
         self.downsample = nn.Sequential(
             _convolution(in_channels, channels),
-            nn.MaxPool2d(2),
+            nn.MaxPool2d(2, ceil_mode=ceil_mode),
             _normalization(channels),
             nn.GELU(),
         )
@@ -49,16 +49,20 @@ class ResidualStage(nn.Module):
 
 
 class FastCifarResNet(nn.Module):
-    def __init__(self, widths=DEFAULT_WIDTHS):
+    def __init__(self, widths=DEFAULT_WIDTHS, *, pooling="floor"):
         super().__init__()
         if len(widths) != 3 or any(width < 1 for width in widths):
             raise ValueError("The architecture needs three positive stage widths")
+        if pooling not in ("floor", "ceil"):
+            raise ValueError("First pooling mode must be floor or ceil")
         # Two filters per 2x2 RGB principal component (positive and negative).
         self.whitening = nn.Conv2d(3, 24, kernel_size=2)
         nn.init.zeros_(self.whitening.bias)
         self.whitening.weight.requires_grad_(False)
+        # Whitening yields 31x31. Keeping the partial first pooling windows gives
+        # 16 -> 8 -> 4 instead of 15 -> 7 -> 3, without adding a learned layer.
         self.stages = nn.Sequential(
-            ResidualStage(24, widths[0]),
+            ResidualStage(24, widths[0], ceil_mode=pooling == "ceil"),
             ResidualStage(widths[0], widths[1]),
             ResidualStage(widths[1], widths[2]),
         )
@@ -143,14 +147,16 @@ class Lookahead:
                 value.copy_(average)
 
 
-def augment_batch(inputs, cutout=12, translate=4):
+def augment_batch(inputs, cutout=12, translate=4, *, flip_mask=None):
     """Flip, reflect-pad/crop and mask each normalized training image independently."""
     size = inputs.size(-1)
     device, count = inputs.device, len(inputs)
     axis = torch.arange(size, device=device)
     sample = torch.arange(count, device=device)[:, None, None]
     offsets = torch.randint(0, 2 * translate + 1, (count, 2), device=device)
-    flipped = torch.rand((count, 1, 1), device=device) < 0.5
+    # Keep the random stream for crops, Cutout and shuffling paired across flip policies.
+    flip_draw = torch.rand((count, 1, 1), device=device)
+    flipped = flip_draw < 0.5 if flip_mask is None else flip_mask.reshape(count, 1, 1)
     rows = axis[None, :, None] + offsets[:, 0, None, None]
     cols = torch.where(flipped, size - 1 - axis, axis) + offsets[:, 1, None, None]
     padded = F.pad(inputs, (translate,) * 4, mode="reflect")

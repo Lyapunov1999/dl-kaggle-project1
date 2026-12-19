@@ -65,6 +65,31 @@ class PredictionTest(unittest.TestCase):
             predict.main(args)
         return model
 
+    def write_accuracy_run(self, name, *, pooling=None, parameters=0):
+        run = self.directory / name
+        run.mkdir()
+        config = {"widths": [128, 256, 352], "parameters": parameters, "mean": [0.5] * 3,
+                  "std": [0.25] * 3, "tta": 2, "labels": str(run / "train_labels.csv")}
+        if pooling is not None:
+            config["pooling"] = pooling
+        weights = run / "best.pt"
+        torch.save({"model": {}, "epoch": 65}, weights)
+        (run / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        (run / "selection.json").write_text(json.dumps({
+            "epoch": 65, "validation": {"accuracy": 0.9616}, "checkpoint_sha256": predict.file_sha256(weights),
+        }), encoding="utf-8")
+        return run
+
+    def run_accuracy_prediction(self, selector):
+        model = TinyModel()
+        args = [*selector, "--images", str(self.images), "--sample-submission", str(self.template)]
+        with patch("train_accuracy.build_model", return_value=(model, 0)) as builder, \
+                patch.object(torch.cuda, "is_available", return_value=False), \
+                patch.object(torch.backends.mps, "is_available", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()):
+            predict.main(args)
+        return model, builder
+
     def test_checkpoint_must_be_explicit(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             predict.parse_args([])
@@ -98,6 +123,40 @@ class PredictionTest(unittest.TestCase):
         self.assertEqual(metadata["checkpoint"]["epoch"], 53)
         self.assertEqual(metadata["checkpoint"]["config"]["tta"], 1)
         self.assertEqual(predict.parse_args(["--run-dir", str(run)]).output, Path("submission_deep_avg.csv"))
+
+    def test_accuracy_runs_recover_training_settings_and_write_inside_the_run(self):
+        legacy = self.write_accuracy_run("legacy_accuracy")
+        variant = self.write_accuracy_run("ceil_accuracy", pooling="ceil")
+        for run, selector, pooling in ((legacy, ["--checkpoint", str(legacy / "best.pt")], "floor"),
+                                       (variant, ["--run-dir", str(variant)], "ceil")):
+            with self.subTest(pooling=pooling):
+                model, builder = self.run_accuracy_prediction(selector)
+                builder.assert_called_once_with([128, 256, 352], torch.device("cpu"), pooling=pooling)
+                self.assertEqual(len(model.received), 6)
+                self.assertTrue(torch.allclose(model.received[0][:, 0, 0, 0],
+                                               torch.tensor([-2.0, (128 / 255 - 0.5) / 0.25, 2.0]), atol=1e-6))
+                output = run / "submission.csv"
+                self.assertEqual(output.read_text(encoding="utf-8").splitlines(),
+                                 ["id,label", "105,4", "42,2", "7,0"])
+                metadata = json.loads((run / "submission.csv.metadata.json").read_text(encoding="utf-8"))
+                self.assertEqual(metadata["checkpoint"]["epoch"], 65)
+                self.assertEqual(metadata["checkpoint"]["val_acc"], 0.9616)
+                self.assertEqual(metadata["checkpoint"]["config"]["pooling"], pooling)
+
+    def test_accuracy_run_rejects_changed_hash_epoch_or_parameter_count(self):
+        for case, invalid_selection in (("hash mismatch", {"checkpoint_sha256": "invalid"}),
+                                        ("config hash mismatch", {"config_sha256": "invalid"}),
+                                        ("epoch does not match", {"epoch": 64}),
+                                        ("recorded parameter count", {})):
+            with self.subTest(case=case):
+                run = self.write_accuracy_run(case, parameters=1 if not invalid_selection else 0)
+                selection_path = run / "selection.json"
+                selection = json.loads(selection_path.read_text(encoding="utf-8"))
+                selection.update(invalid_selection)
+                selection_path.write_text(json.dumps(selection), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, case):
+                    self.run_accuracy_prediction(["--run-dir", str(run)])
+                self.assertFalse((run / "submission.csv").exists())
 
     def test_multiscale_checkpoint_uses_recorded_architecture_normalization_and_tta(self):
         checkpoint = torch.load(self.checkpoint, map_location="cpu", weights_only=True)

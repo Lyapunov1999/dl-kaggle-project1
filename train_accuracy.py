@@ -56,6 +56,12 @@ def parse_args():
     train.add_argument("--batch-size", type=int, default=512)
     train.add_argument("--lr", type=float, default=9.0)
     train.add_argument("--cutout", type=int, default=12)
+    train.add_argument("--pooling", choices=("floor", "ceil"), default="floor",
+                       help="Keep the original floor pooling or retain partial first-stage windows")
+    train.add_argument("--animal-loss", type=float, default=0.0,
+                       help="Extra within-animal classification weight (default: disabled)")
+    train.add_argument("--alternate-flip", action="store_true",
+                       help="Randomize each image's initial orientation, then reverse it every epoch")
     train.set_defaults(widths=DEFAULT_WIDTHS)
     benchmark.set_defaults(widths=BENCHMARK_WIDTHS)
     benchmark.add_argument("--runs-dir", type=Path, default=Path("runs/benchmark"))
@@ -79,6 +85,8 @@ def parse_args():
         or not 0 <= args.cutout <= 32
     ):
         parser.error("Invalid epochs, batch size, widths, seeds, learning rate or cutout size")
+    if args.command == "train" and not (math.isfinite(args.animal_loss) and args.animal_loss >= 0):
+        parser.error("animal-loss must be finite and nonnegative")
     if args.command == "benchmark" and (
         min(args.blocks) < 1
         or not (math.isfinite(args.weight_decay) and args.weight_decay >= 0)
@@ -141,8 +149,8 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def build_model(widths, device, *, blocks=None):
-    model = (FastCifarResNet(widths=widths) if blocks is None else
+def build_model(widths, device, *, blocks=None, pooling="floor"):
+    model = (FastCifarResNet(widths=widths, pooling=pooling) if blocks is None else
              MultiScaleCifarResNet(widths=widths, blocks=blocks))
     params = sum(p.numel() for p in model.parameters())
     if params > 5_000_000:
@@ -162,7 +170,19 @@ def save_weights(path, model, epoch, *, config=None, val_acc=None):
         temp.unlink(missing_ok=True)
 
 
-def train_epoch(model, pair, optimizer, scheduler, scaler, lookahead, epoch, args):
+def animal_loss(logits, targets):
+    """Contrast the six animal classes using the original logits, without a second head."""
+    # CIFAR order: bird, cat, deer, dog, frog and horse occupy columns 2 through 7.
+    # A masked batch mean keeps the loss finite even for an all-vehicle batch.
+    animals = (targets >= 2) & (targets <= 7)
+    within_group = nn.functional.cross_entropy(
+        logits[:, 2:8].float(), (targets - 2).masked_fill(~animals, -100),
+        label_smoothing=0.1, reduction="none",
+    )
+    return within_group.mean()
+
+
+def train_epoch(model, pair, optimizer, scheduler, scaler, lookahead, epoch, args, *, initial_flips=None):
     images, targets = pair
     model.train()
     model.whitening.bias.requires_grad_(epoch <= 3)
@@ -171,13 +191,20 @@ def train_epoch(model, pair, optimizer, scheduler, scaler, lookahead, epoch, arg
     indices = torch.randperm(len(images), device=images.device)
     criterion = nn.CrossEntropyLoss(label_smoothing=0.2)
     steps = math.ceil(len(images) / args.batch_size)
+    # The orientation belongs to the training sample, not its shuffled batch position.
+    flips = initial_flips
+    if flips is not None and epoch % 2 == 0:
+        flips = ~flips
     for batch_index, index in enumerate(indices.split(args.batch_size), 1):
         labels = targets[index]
-        batch = augment_batch(images[index], cutout=args.cutout)
+        batch = augment_batch(images[index], cutout=args.cutout,
+                              flip_mask=None if flips is None else flips[index])
         optimizer.zero_grad(set_to_none=True)
         with inference_context(images.device):
             logits = model(batch.contiguous(memory_format=torch.channels_last))
             loss = criterion(logits, labels)
+            if args.animal_loss:
+                loss = loss + args.animal_loss * animal_loss(logits, labels)
         scaler.scale(loss).backward()
         scaler.step(optimizer)
         scaler.update()
@@ -257,7 +284,8 @@ def train(args, device):
     torch.set_num_threads(min(8, torch.get_num_threads()))
     torch.backends.cudnn.benchmark = device.type == "cuda"
     torch.backends.cudnn.benchmark_limit = 3
-    model, params = build_model(args.widths, device, blocks=args.blocks if benchmark else None)
+    model, params = build_model(args.widths, device, blocks=args.blocks if benchmark else None,
+                                pooling="floor" if benchmark else args.pooling)
     train_cpu, validation_cpu, unused_test, split = load_data(
         args.images, args.labels, split_seed=args.split_seed, cache_path=args.cache
     )
@@ -276,12 +304,16 @@ def train(args, device):
     total_steps = args.epochs * math.ceil(len(training[0]) / args.batch_size)
     scaler = torch.amp.GradScaler("cuda", enabled=device.type == "cuda")
     ema = None
+    initial_flips = None
     if benchmark:
         optimizer, scheduler = benchmark_optimizer(model, args, total_steps)
         ema = AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(EMA_DECAY))
     else:
         optimizer, scheduler = make_optimizer(model, args.batch_size, total_steps, lr=args.lr)
         lookahead = Lookahead(model)
+        if args.alternate_flip:
+            generator = torch.Generator(device=device).manual_seed(args.seed + 1)
+            initial_flips = torch.rand(len(training[0]), generator=generator, device=device) < 0.5
 
     run = make_run_dir(args.runs_dir)
     print(f"Run: {run} | {type(model).__name__} | device={device} | parameters={params:,}", flush=True)
@@ -315,6 +347,9 @@ def train(args, device):
             label_smoothing=args.label_smoothing, consistency_weight=args.consistency_weight,
             consistency_fraction=args.consistency_fraction, severity=args.severity,
         )
+    else:
+        config.update(recipe="airbench", pooling=args.pooling, animal_loss=args.animal_loss,
+                      alternate_flip=args.alternate_flip)
     write_json(run / "config.json", config)
     write_json(run / "split.json", split)
 
@@ -336,7 +371,8 @@ def train(args, device):
                 extra = (ce, jsd, lr)
             else:
                 train_loss, augmented_acc = train_epoch(
-                    model, training, optimizer, scheduler, scaler, lookahead, epoch, args
+                    model, training, optimizer, scheduler, scaler, lookahead, epoch, args,
+                    initial_flips=initial_flips,
                 )
                 resolved_model = model
             clean = evaluate(resolved_model, validation, 0)
@@ -361,6 +397,7 @@ def train(args, device):
     selection = {
         "epoch": selected_epoch,
         "checkpoint_sha256": sha256(checkpoint),
+        "config_sha256": sha256(run / "config.json"),
         "train": evaluate(model, training, TTA),
         "train_single_view": evaluate(model, training, 0),
         "validation": evaluate(model, validation, TTA),
@@ -375,12 +412,20 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def evaluate_test(run, device):
-    config = read_json(run / "config.json")
+def read_selection(run):
+    """Check the graph settings as well as the weights: pooling has no state_dict entry."""
     selection = read_json(run / "selection.json")
-    checkpoint = run / "best.pt"
-    if sha256(checkpoint) != selection["checkpoint_sha256"]:
+    if sha256(run / "best.pt") != selection["checkpoint_sha256"]:
         raise ValueError("Locked checkpoint hash mismatch")
+    if "config_sha256" in selection and sha256(run / "config.json") != selection["config_sha256"]:
+        raise ValueError("Locked config hash mismatch")
+    return selection
+
+
+def evaluate_test(run, device):
+    selection = read_selection(run)
+    config = read_json(run / "config.json")
+    checkpoint = run / "best.pt"
     if any(selection[name]["accuracy"] <= TARGET for name in ("train", "validation")):
         raise ValueError("Train and validation must both exceed 95%; final holdout was not scored")
     split_path = run / "split.json"
@@ -400,7 +445,8 @@ def evaluate_test(run, device):
     if split != read_json(split_path):
         raise ValueError("Current dataset/split differs from the locked run")
     test = to_device(test_cpu, device, config["mean"], config["std"])
-    model, _ = build_model(config["widths"], device, blocks=config.get("blocks"))
+    model, _ = build_model(config["widths"], device, blocks=config.get("blocks"),
+                           pooling=config.get("pooling", "floor"))
     model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True)["model"])
     result = {
         **selection,

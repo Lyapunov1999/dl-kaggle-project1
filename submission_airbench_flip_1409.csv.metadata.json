@@ -1,0 +1,92 @@
+{
+  "checkpoint": {
+    "path": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\runs\\airbench_study\\flip\\20261219T060739Z_75012050\\best.pt",
+    "sha256": "88e84cfd0a6b047eef840a4bc6c2f1be41a611d229f0e2ffe23a5a1772b1d505",
+    "epoch": 64,
+    "val_acc": 0.962,
+    "config": {
+      "images": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\train_images",
+      "labels": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\train_labels.csv",
+      "cache": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\outputs\\accuracy_pixels.pt",
+      "split_seed": 42,
+      "seed": 1409,
+      "epochs": 65,
+      "batch_size": 512,
+      "optimizer_steps": 5720,
+      "lr": 6.8,
+      "cutout": 10,
+      "widths": [
+        128,
+        256,
+        352
+      ],
+      "parameters": 4846648,
+      "mean": [
+        0.49183994411950466,
+        0.48254120242766474,
+        0.44681959320000963
+      ],
+      "std": [
+        0.24705073477734754,
+        0.24354212642460368,
+        0.26169221691019606
+      ],
+      "tta": 2,
+      "torch_version": "2.11.0+cu128",
+      "recipe": "airbench",
+      "pooling": "floor",
+      "animal_loss": 0.0,
+      "alternate_flip": true,
+      "model_name": "FastCifarResNet",
+      "data": {
+        "mean": [
+          0.49183994411950466,
+          0.48254120242766474,
+          0.44681959320000963
+        ],
+        "std": [
+          0.24705073477734754,
+          0.24354212642460368,
+          0.26169221691019606
+        ]
+      }
+    }
+  },
+  "submission": {
+    "path": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\submission_airbench_flip_1409.csv",
+    "sha256": "0d951040054669e708a5f0a3f5675251478c24fde24b4939a53f730324fa6476"
+  },
+  "sample_submission": {
+    "path": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\sample_submission.csv",
+    "sha256": "cebfb63a66add8fcd0d6479f246c9ced4613b0fd19536d472e342e7f6954944e"
+  },
+  "images": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\test_images",
+  "normalization": {
+    "mean": [
+      0.49183994411950466,
+      0.48254120242766474,
+      0.44681959320000963
+    ],
+    "std": [
+      0.24705073477734754,
+      0.24354212642460368,
+      0.26169221691019606
+    ]
+  },
+  "class_names": [
+    "airplane",
+    "automobile",
+    "bird",
+    "cat",
+    "deer",
+    "dog",
+    "frog",
+    "horse",
+    "ship",
+    "truck"
+  ],
+  "prediction_count": 2000,
+  "label_format": "index",
+  "id_column": "id",
+  "label_column": "label"
+}

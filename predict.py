@@ -43,8 +43,8 @@ class TestImages(Dataset):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     weights = parser.add_mutually_exclusive_group(required=True)
-    weights.add_argument("--checkpoint", type=Path, help="Checkpoint from a SmallResNet or MultiScaleCifarResNet run")
-    weights.add_argument("--run-dir", type=Path, help="Completed four-stage DeepAvgResNet run directory")
+    weights.add_argument("--checkpoint", type=Path, help="Model checkpoint (use --run-dir for locked training runs)")
+    weights.add_argument("--run-dir", type=Path, help="Completed accuracy or DeepAvgResNet run directory")
     parser.add_argument("--images", type=Path, default=Path("test_images"))
     parser.add_argument("--output", type=Path)
     parser.add_argument("--sample-submission", type=Path, default=Path("sample_submission.csv"),
@@ -61,9 +61,15 @@ def parse_args(argv=None):
     if not args.id_column or not args.label_column or args.id_column == args.label_column:
         parser.error("id-column and label-column must be distinct, nonempty names")
     if args.run_dir is not None:
-        args.checkpoint = args.run_dir / "best_deep_avg.pt"
-        if args.output is None:
-            args.output = Path("submission_deep_avg.csv")
+        accuracy_checkpoint = args.run_dir / "best.pt"
+        if accuracy_checkpoint.exists() or (args.run_dir / "selection.json").exists():
+            args.checkpoint = accuracy_checkpoint
+            if args.output is None:
+                args.output = args.run_dir / "submission.csv"
+        else:
+            args.checkpoint = args.run_dir / "best_deep_avg.pt"
+            if args.output is None:
+                args.output = Path("submission_deep_avg.csv")
     return args
 
 
@@ -154,7 +160,32 @@ def read_deep_run(run_dir, checkpoint_path):
         raise ValueError("DeepAvgResNet config must specify a valid TTA level (0, 1 or 2)")
     config["model_name"] = "DeepAvgResNet"
     config["data"] = {"mean": config["mean"], "std": config["std"]}
-    return config, summary["best"], protected_paths
+    selected = summary["best"]
+    return config, selected["epoch"], selected["clean"]["accuracy"], protected_paths
+
+
+def read_accuracy_run(run_dir):
+    """Recover the locked checkpoint and inference settings from an accuracy run."""
+    from train_accuracy import read_selection
+
+    config_path, selection_path = run_dir / "config.json", run_dir / "selection.json"
+    selection = read_selection(run_dir)
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    epoch = selection.get("epoch")
+    validation = selection.get("validation")
+    validation_accuracy = validation.get("accuracy") if isinstance(validation, dict) else None
+    if type(epoch) is not int or epoch < 1:
+        raise ValueError(f"Accuracy run selection must specify a positive epoch: {selection_path}")
+    if type(validation_accuracy) not in (int, float) or not 0 <= validation_accuracy <= 1:
+        raise ValueError(f"Accuracy run selection must specify validation accuracy between 0 and 1: {selection_path}")
+    if "mean" not in config or "std" not in config:
+        raise ValueError(f"Accuracy run is missing training normalization: {config_path}")
+
+    config.setdefault("model_name", config.get("model", {}).get("name", "FastCifarResNet"))
+    if config["model_name"] == "FastCifarResNet":
+        config.setdefault("pooling", "floor")
+    config["data"] = {**config.get("data", {}), "mean": config["mean"], "std": config["std"]}
+    return config, epoch, validation_accuracy, [config_path, selection_path]
 
 
 def cifar_pixels(image):
@@ -169,20 +200,31 @@ def main(argv=None):
 
     device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
     protected_paths = []
+    run_config = None
     if args.run_dir is not None:
-        deep_config, selected, protected_paths = read_deep_run(args.run_dir, args.checkpoint)
+        if args.checkpoint.name == "best.pt":
+            run_info = read_accuracy_run(args.run_dir)
+        else:
+            run_info = read_deep_run(args.run_dir, args.checkpoint)
+        run_config, selected_epoch, validation_accuracy, protected_paths = run_info
     # train.py records torch.__version__ in the checkpoint config.
     with torch.serialization.safe_globals([TorchVersion]):
         checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-    if args.run_dir is not None:
-        if checkpoint.get("epoch") != selected["epoch"]:
-            raise ValueError("DeepAvgResNet checkpoint epoch does not match the selected epoch")
-        checkpoint["config"] = deep_config
-        checkpoint["val_acc"] = selected["clean"]["accuracy"]
+    checkpoint_directory = args.checkpoint.parent
+    if (run_config is None and not checkpoint.get("config") and args.checkpoint.name == "best.pt"
+            and (checkpoint_directory / "selection.json").is_file()):
+        run_config, selected_epoch, validation_accuracy, protected_paths = read_accuracy_run(checkpoint_directory)
+        if args.output is None:
+            args.output = checkpoint_directory / "submission.csv"
+    if run_config is not None:
+        if checkpoint.get("epoch") != selected_epoch:
+            raise ValueError(f"Checkpoint epoch does not match the selected epoch: {args.checkpoint}")
+        checkpoint["config"] = run_config
+        checkpoint["val_acc"] = validation_accuracy
     config = checkpoint.get("config", {})
     model_config = config.get("model", {})
-    model_name = "DeepAvgResNet" if args.run_dir is not None else model_config.get("name", "SmallResNet")
-    if model_name not in ("SmallResNet", "DeepAvgResNet", "MultiScaleCifarResNet"):
+    model_name = config.get("model_name", model_config.get("name", "SmallResNet"))
+    if model_name not in ("SmallResNet", "DeepAvgResNet", "FastCifarResNet", "MultiScaleCifarResNet"):
         raise ValueError(f"Unsupported checkpoint model: {model_name!r}")
     if args.output is None:
         # A benchmark experiment should not replace the existing repository submission.
@@ -215,7 +257,12 @@ def main(argv=None):
         tta = config.get("tta")
         if type(tta) is not int or tta not in (0, 1, 2):
             raise ValueError(f"{model_name} config must specify a valid TTA level (0, 1 or 2)")
-        if model_name == "MultiScaleCifarResNet":
+        if model_name == "FastCifarResNet":
+            from train_accuracy import build_model
+
+            model, _ = build_model(config["widths"], device, pooling=config.get("pooling", "floor"))
+            parameters = config["parameters"]
+        elif model_name == "MultiScaleCifarResNet":
             from benchmark_model import MultiScaleCifarResNet
 
             model = MultiScaleCifarResNet(widths=model_config["widths"], blocks=model_config["blocks"])
