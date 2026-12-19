@@ -1,5 +1,45 @@
 # CIFAR-10 训练实验
 
+## Benchmark 方案：多尺度 CNN + 一致性训练
+
+主实验使用课程提供的 PNG 和标签、从头训练，模型上限为 500 万参数。新的入口复用原来 seed 42 的分层切分（45,000 训练 / 2,500 验证 / 2,500 最终留出），所以可以与已有 Airbench 路线直接对照。
+
+| 公开参考 | 证据和本项目取舍 |
+| --- | --- |
+| [CIFAR-10 Airbench](https://arxiv.org/abs/2404.00498) | 在官方 CIFAR-10 上展示了 94–96% 档的高效训练。关键不只是 SGD，还有 2×2 patch 白化、GPU 增强、Nesterov 和权重平滑。仓库旧的强基线已移植其中多项；新模型保留白化、Nesterov、GPU 裁剪和翻转，改用线性 warmup + 余弦退火以及只用于验证和导出的独立 EMA。 |
+| [Wide ResNet](https://arxiv.org/abs/1605.07146) + [Cutout](https://arxiv.org/abs/1708.04552) | Cutout 论文的 WRN-28-10 在标准 CIFAR-10 上报告 3.08% 测试错误率，但该 WRN 约 3,650 万参数，不能直接用于课程提交。我们保留较轻的遮挡增强。 |
+| [Res2Net](https://arxiv.org/abs/1904.01169) | 通道分组后逐级级联卷积，在同一个残差块中产生多种感受野。新模型把它改成适合 32×32 的三阶段设计，并融合三个分辨率的平均池化和最大池化描述，不是把原 ResNet 单纯加深。论文的 ImageNet 分数不是本比赛的分数。 |
+| [AugMix](https://openreview.net/forum?id=S1gmrxHFvB) | 一致性训练针对扰动下的泛化，论文用 CIFAR-10-C 等腐蚀基准评估。这里采用更轻的 GPU 张量版：分别混合小幅旋转/缩放与颜色扰动，为每个 batch 的四分之一样本生成两个独立视图，用三视图 Jensen–Shannon 散度（JSD）约束预测。不是逐项复现原论文的增强策略。 |
+| [MixUp](https://arxiv.org/abs/1710.09412) / [CutMix](https://openaccess.thecvf.com/content_ICCV_2019/html/Yun_CutMix_Regularization_Strategy_to_Train_Strong_Classifiers_With_Localizable_Features_ICCV_2019_paper.html) | 它们混合跨样本标签，和同一图像三视图的一致性约束不同。仓库此前两组 CutMix 对照的干净验证提高 0.12–0.20 个百分点，但 625 张比赛相似图上分别为 −0.16 和 +0.48 个百分点，未稳定胜出，本次不把它和 JSD 默认叠加。 |
+
+[新模型](./benchmark_model.py)共有 **1,473,250** 个参数。均值、方差和白化滤波器只从训练划分估计。每张基础视图继续使用轻量标签平滑交叉熵，非交叉熵项是两张额外增强视图与基础视图的 JSD；默认总损失为 **CE + 8 × JSD**。Focal Loss 和类别加权不作为默认，因为原始十类各有 5,000 张，当前证据指向的是来源分布差异而非类别失衡。
+
+```powershell
+python train_accuracy.py benchmark
+# 同一网络和划分，关闭额外强视图与 JSD，比较整组一致性训练的效果：
+python train_accuracy.py benchmark --consistency-weight 0
+# 用 benchmark 本轮选出的自包含 checkpoint 生成独立提交文件：
+$run = "runs/benchmark/<run_id>"
+python predict.py --checkpoint "$run/best.pt" --output outputs/submission_benchmark.csv
+```
+
+将 `$run` 换成终端打印的本轮运行目录。训练只按验证集选择 EMA 权重，保存同一权重的单视图和六视图准确率；`metrics.csv` 还分开记录 CE、JSD、学习率和耗时。旧的 `train_accuracy.py train`、`train.py` 和已有 checkpoint 路径保持兼容。
+
+官方 CIFAR-10、CIFAR-10-C、本地留出和课程 Kaggle 私榜是不同评估口径。已有 Airbench 风格对照的本地验证为 **95.36% 单视图 / 96.16% 六视图**，最终留出为 **95.84% / 96.32%**；这些数字不能外推为 Kaggle 私榜成绩。
+
+### 本地实测
+
+两个模型都训练了 65 轮，在相同的 2,500 张验证图和此前固定的 625 张比赛相似验证图上用同口径复核。625 张图是开发验证集的子集，不是额外测试集。
+
+| 方案 | 参数量 | 单视图验证 | 六视图验证 | 固定 625 张（六视图） | 训练轮耗时合计 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 原 Airbench 风格对照 | 4,846,648 | 95.36% | 96.16% | 93.28% | 313 秒 |
+| 多尺度 + JSD（选中第 64 轮） | 1,473,250 | 92.52% | 93.28% | 88.00% | 747 秒 |
+
+在同一验证集的六种合成缩放上，新模型把最大放大档（38→32 中心裁剪）从 **88.56%** 提到了 **91.08%**，但缩小档退步，六档均值从 **92.42%** 降到了 **91.25%**。这只是尺度压力测试，不是 CIFAR-10-C 或 Kaggle 成绩。
+
+这次新配方参数更少，但两个主要六视图指标都下降，训练也更慢，因此保留为可复现实验而不替换原对照。由于网络容量、增强和损失同时改变，不能把差距单独归因于 JSD。本轮未达到打开最终留出的验证门槛，也没有向 Kaggle 提交。
+
 ## 运行
 
 先安装 [requirements.txt](./requirements.txt) 中的依赖。训练使用 [train_images/](./train_images/) 的图片和原始 [train_labels.csv](./train_labels.csv)，不会下载数据或修改标签文件。原始 CSV 的 `id,filename,label` 按行绑定，图片路径直接使用 `filename`；也兼容旧的 `id,label` 格式。

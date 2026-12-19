@@ -1,0 +1,129 @@
+{
+  "checkpoint": {
+    "path": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\runs\\benchmark\\20261219T051512Z_01aa3f28\\best.pt",
+    "sha256": "500774e6a01f22a41412d899eb2d6d63aefbd823a43581dac791e9a9e7495808",
+    "epoch": 64,
+    "val_acc": 0.9328,
+    "config": {
+      "images": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\train_images",
+      "labels": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\train_labels.csv",
+      "cache": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\outputs\\accuracy_pixels.pt",
+      "split_seed": 42,
+      "seed": 2026,
+      "epochs": 65,
+      "batch_size": 384,
+      "optimizer_steps": 7670,
+      "lr": 0.15,
+      "cutout": 8,
+      "widths": [
+        96,
+        192,
+        384
+      ],
+      "parameters": 1473250,
+      "mean": [
+        0.49183994411950466,
+        0.48254120242766474,
+        0.44681959320000963
+      ],
+      "std": [
+        0.24705073477734754,
+        0.24354212642460368,
+        0.26169221691019606
+      ],
+      "tta": 2,
+      "torch_version": "2.11.0+cu128",
+      "recipe": "multiscale-jsd-v1",
+      "blocks": [
+        2,
+        2,
+        2
+      ],
+      "model": {
+        "name": "MultiScaleCifarResNet",
+        "widths": [
+          96,
+          192,
+          384
+        ],
+        "blocks": [
+          2,
+          2,
+          2
+        ],
+        "parameters": 1473250
+      },
+      "data": {
+        "mean": [
+          0.49183994411950466,
+          0.48254120242766474,
+          0.44681959320000963
+        ],
+        "std": [
+          0.24705073477734754,
+          0.24354212642460368,
+          0.26169221691019606
+        ],
+        "class_names": [
+          "airplane",
+          "automobile",
+          "bird",
+          "cat",
+          "deer",
+          "dog",
+          "frog",
+          "horse",
+          "ship",
+          "truck"
+        ]
+      },
+      "optimizer": "Nesterov SGD",
+      "momentum": 0.9,
+      "weight_decay": 0.0005,
+      "schedule": "linear warmup then cosine decay to 1% of peak LR",
+      "ema_decay": 0.95,
+      "ema_interval": 5,
+      "label_smoothing": 0.05,
+      "consistency_weight": 8.0,
+      "consistency_fraction": 0.25,
+      "severity": 0.5
+    }
+  },
+  "submission": {
+    "path": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\submission_multiscale_jsd.csv",
+    "sha256": "1b3d7e6702859364ddaea89500ed4ad00623208f8a44cf19e435122633a5dda1"
+  },
+  "sample_submission": {
+    "path": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\sample_submission.csv",
+    "sha256": "cebfb63a66add8fcd0d6479f246c9ced4613b0fd19536d472e342e7f6954944e"
+  },
+  "images": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\test_images",
+  "normalization": {
+    "mean": [
+      0.49183994411950466,
+      0.48254120242766474,
+      0.44681959320000963
+    ],
+    "std": [
+      0.24705073477734754,
+      0.24354212642460368,
+      0.26169221691019606
+    ]
+  },
+  "class_names": [
+    "airplane",
+    "automobile",
+    "bird",
+    "cat",
+    "deer",
+    "dog",
+    "frog",
+    "horse",
+    "ship",
+    "truck"
+  ],
+  "prediction_count": 2000,
+  "label_format": "index",
+  "id_column": "id",
+  "label_column": "label"
+}

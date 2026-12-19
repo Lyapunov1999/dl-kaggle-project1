@@ -35,7 +35,7 @@ class PredictionTest(unittest.TestCase):
         self.images = self.directory / "images"
         self.images.mkdir()
         for image_id, value in ((7, 0), (42, 128), (105, 255)):
-            Image.new("RGB", (4, 4), (value, value, value)).save(self.images / f"test_{image_id:04d}.png")
+            Image.new("RGB", (32, 32), (value, value, value)).save(self.images / f"test_{image_id:04d}.png")
         self.template = self.directory / "sample.csv"
         self.write_template([105, 42, 7])
         self.checkpoint = self.directory / "model.pt"
@@ -71,10 +71,6 @@ class PredictionTest(unittest.TestCase):
         self.assertEqual(error.exception.code, 2)
 
     def test_deep_run_uses_its_selected_checkpoint_normalization_and_tta(self):
-        for path in self.images.glob("*.png"):
-            with Image.open(path) as image:
-                resized = image.resize((32, 32))
-            resized.save(path)
         run = self.directory / "research_run"
         run.mkdir()
         weights = run / "best_deep_avg.pt"
@@ -102,6 +98,33 @@ class PredictionTest(unittest.TestCase):
         self.assertEqual(metadata["checkpoint"]["epoch"], 53)
         self.assertEqual(metadata["checkpoint"]["config"]["tta"], 1)
         self.assertEqual(predict.parse_args(["--run-dir", str(run)]).output, Path("submission_deep_avg.csv"))
+
+    def test_multiscale_checkpoint_uses_recorded_architecture_normalization_and_tta(self):
+        checkpoint = torch.load(self.checkpoint, map_location="cpu", weights_only=True)
+        model_config = {"name": "MultiScaleCifarResNet", "widths": [32, 64, 128], "blocks": [1, 2, 1],
+                        "parameters": 0}
+        checkpoint["config"].update(model=model_config, tta=2)
+        torch.save(checkpoint, self.checkpoint)
+        model = TinyModel()
+        args = ["--checkpoint", str(self.checkpoint), "--images", str(self.images),
+                "--sample-submission", str(self.template)]
+        output = self.checkpoint.with_name("submission.csv")
+
+        with patch("benchmark_model.MultiScaleCifarResNet", return_value=model) as constructor, \
+                patch.object(torch.cuda, "is_available", return_value=False), \
+                patch.object(torch.backends.mps, "is_available", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()):
+            predict.main(args)
+
+        constructor.assert_called_once_with(widths=[32, 64, 128], blocks=[1, 2, 1])
+        self.assertEqual(len(model.received), 6)
+        self.assertTrue(torch.allclose(model.received[0][:, 0, 0, 0],
+                                       torch.tensor([-2.0, (128 / 255 - 0.5) / 0.25, 2.0]), atol=1e-6))
+        self.assertEqual(output.read_text(encoding="utf-8").splitlines(),
+                         ["id,label", "105,4", "42,2", "7,0"])
+        metadata = json.loads(output.with_name(output.name + ".metadata.json").read_text(encoding="utf-8"))
+        self.assertEqual(metadata["checkpoint"]["config"]["model"], model_config)
+        self.assertEqual(metadata["checkpoint"]["config"]["tta"], 2)
 
     def test_unordered_noncontiguous_ids_follow_template_and_record_provenance(self):
         model = self.run_prediction()

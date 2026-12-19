@@ -43,7 +43,7 @@ class TestImages(Dataset):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     weights = parser.add_mutually_exclusive_group(required=True)
-    weights.add_argument("--checkpoint", type=Path, help="Checkpoint from a SmallResNet run")
+    weights.add_argument("--checkpoint", type=Path, help="Checkpoint from a SmallResNet or MultiScaleCifarResNet run")
     weights.add_argument("--run-dir", type=Path, help="Completed four-stage DeepAvgResNet run directory")
     parser.add_argument("--images", type=Path, default=Path("test_images"))
     parser.add_argument("--output", type=Path)
@@ -62,8 +62,8 @@ def parse_args(argv=None):
         parser.error("id-column and label-column must be distinct, nonempty names")
     if args.run_dir is not None:
         args.checkpoint = args.run_dir / "best_deep_avg.pt"
-    if args.output is None:
-        args.output = Path("submission_deep_avg.csv" if args.run_dir is not None else "submission.csv")
+        if args.output is None:
+            args.output = Path("submission_deep_avg.csv")
     return args
 
 
@@ -157,9 +157,9 @@ def read_deep_run(run_dir, checkpoint_path):
     return config, summary["best"], protected_paths
 
 
-def deep_pixels(image):
+def cifar_pixels(image):
     if image.size != (32, 32):
-        raise ValueError(f"DeepAvgResNet expects a 32x32 test image, got {image.size}")
+        raise ValueError(f"Expected a 32x32 CIFAR test image, got {image.size}")
     return pil_to_tensor(image)
 
 
@@ -179,37 +179,61 @@ def main(argv=None):
             raise ValueError("DeepAvgResNet checkpoint epoch does not match the selected epoch")
         checkpoint["config"] = deep_config
         checkpoint["val_acc"] = selected["clean"]["accuracy"]
+    config = checkpoint.get("config", {})
+    model_config = config.get("model", {})
+    model_name = "DeepAvgResNet" if args.run_dir is not None else model_config.get("name", "SmallResNet")
+    if model_name not in ("SmallResNet", "DeepAvgResNet", "MultiScaleCifarResNet"):
+        raise ValueError(f"Unsupported checkpoint model: {model_name!r}")
+    if args.output is None:
+        # A benchmark experiment should not replace the existing repository submission.
+        args.output = (args.checkpoint.parent / "submission.csv" if model_name == "MultiScaleCifarResNet"
+                       else Path("submission.csv"))
+    data_config = config.get("data", {})
+    if model_name == "MultiScaleCifarResNet" and ("mean" not in data_config or "std" not in data_config):
+        raise ValueError("MultiScaleCifarResNet checkpoint is missing training normalization")
+    use_training_preprocessing = model_name != "SmallResNet"
     mean, std = checkpoint_normalization(checkpoint)
-    transform = deep_pixels if args.run_dir is not None else make_eval_transform(mean=mean, std=std)
+    transform = cifar_pixels if use_training_preprocessing else make_eval_transform(mean=mean, std=std)
     images = TestImages(args.images, transform=transform)
     validate_image_ids(images, template_rows)
     metadata_path = args.output.with_name(args.output.name + ".metadata.json")
     protected_paths.extend([args.checkpoint, args.sample_submission, Path.cwd() / "train_labels.csv", *images.paths])
-    recorded_labels = checkpoint.get("config", {}).get("labels")
+    recorded_labels = config.get("labels")
     if recorded_labels:
         protected_paths.append(Path(recorded_labels))
     validate_output_paths(args.output, metadata_path, protected_paths)
-    class_names = checkpoint.get("config", {}).get("data", {}).get("class_names", CLASS_NAMES)
+    class_names = data_config.get("class_names", CLASS_NAMES)
     if (not isinstance(class_names, (list, tuple)) or len(class_names) != 10
             or any(not isinstance(name, str) for name in class_names) or len(set(class_names)) != 10):
         raise ValueError("Checkpoint class_names must contain ten unique class names")
     print(f"Checkpoint: {args.checkpoint.resolve()} | epoch: {checkpoint.get('epoch', 'unknown')} | "
           f"saved validation accuracy: {checkpoint.get('val_acc', 'unknown')}")
-    if args.run_dir is not None:
-        from deep_avg_model import DeepAvgResNet
+    if use_training_preprocessing:
         from fast_cifar import evaluation_logits
         from train_accuracy import inference_context, normalize
 
-        model = DeepAvgResNet().to(device=device, memory_format=torch.channels_last)
-        if sum(p.numel() for p in model.parameters()) != deep_config["parameters"]:
-            raise ValueError("DeepAvgResNet model does not match the recorded parameter count")
+        tta = config.get("tta")
+        if type(tta) is not int or tta not in (0, 1, 2):
+            raise ValueError(f"{model_name} config must specify a valid TTA level (0, 1 or 2)")
+        if model_name == "MultiScaleCifarResNet":
+            from benchmark_model import MultiScaleCifarResNet
+
+            model = MultiScaleCifarResNet(widths=model_config["widths"], blocks=model_config["blocks"])
+            parameters = model_config["parameters"]
+        else:
+            from deep_avg_model import DeepAvgResNet
+
+            model = DeepAvgResNet()
+            parameters = config["parameters"]
+        if sum(p.numel() for p in model.parameters()) != parameters:
+            raise ValueError(f"{model_name} model does not match the recorded parameter count")
+        model = model.to(device=device, memory_format=torch.channels_last)
 
         def infer(batch):
             pixels = normalize(batch, device, mean, std)
             with inference_context(device):
-                return evaluation_logits(model, pixels, tta=deep_config["tta"])
+                return evaluation_logits(model, pixels, tta=tta)
     else:
-        model_config = checkpoint.get("config", {}).get("model", {})
         # Checkpoints predating architecture metadata use the original smaller model.
         model = SmallResNet(widths=model_config.get("widths", (32, 64, 128, 256)),
                             blocks=model_config.get("blocks", (2, 2, 2, 2))).to(device)
@@ -241,7 +265,7 @@ def main(argv=None):
         "checkpoint": {
             "path": str(args.checkpoint.resolve()), "sha256": file_sha256(args.checkpoint),
             "epoch": checkpoint.get("epoch"), "val_acc": checkpoint.get("val_acc"),
-            "config": checkpoint.get("config", {}),
+            "config": config,
         },
         "submission": {"path": str(args.output.resolve()), "sha256": file_sha256(args.output)},
         "sample_submission": {"path": str(args.sample_submission.resolve()),
