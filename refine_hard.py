@@ -103,6 +103,22 @@ def class_contrast(features, labels, temperature=.1):
         return (norm - mean_positive).masked_fill(count == 0, 0.)
 
 
+def neighbor_loss(features, labels, reliable, temperature=.07):
+    """Penalize low probability mass on other reliable classmates in this minibatch."""
+    if not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError("Invalid neighborhood temperature")
+    with torch.autocast(device_type=features.device.type, enabled=False):
+        z = features.float()
+        unit = F.normalize(z - z.detach().mean(0))
+        affinity = (unit @ unit.detach().T) / temperature
+        allowed = reliable[None, :] & ~torch.eye(len(labels), device=labels.device, dtype=torch.bool)
+        same = allowed & (labels[:, None] == labels[None, :])
+        # Finite sentinel keeps autograd well defined even for a row without classmates.
+        denom = affinity.masked_fill(~allowed, -1e6).logsumexp(1)
+        numer = affinity.masked_fill(~same, -1e6).logsumexp(1)
+        return (denom - numer).masked_fill(~same.any(1), 0.)
+
+
 def spatial_challenge(maps, weight, truth, logits):
     """Remove the cell whose absence reduces the true-vs-rival logit gap the most.
 
@@ -163,7 +179,7 @@ def selection_key(eligible, val, fit, difficult=None):
 
 def train(run, epochs, initial, peak, seed, *, invariance=False, fresh=False, sam=0., supcon=0., related=False,
           distill=0., challenge=0., spectrum=0., evidence_mix=0., dual_selection=False, geometry=False,
-          mentor_roots=None, boundary=False, rotation=0., debias=0.):
+          mentor_roots=None, boundary=False, rotation=0., debias=0., neighborhood=0.):
     from train_airbench import build_net, normalized, utils
 
     torch.set_num_threads(8)
@@ -181,7 +197,9 @@ def train(run, epochs, initial, peak, seed, *, invariance=False, fresh=False, sa
     if [int(r["id"]) for r in rows] != split["train_ids"] or [int(r["true_label"]) for r in rows] != y.tolist():
         raise ValueError("Weights not aligned with images")
     groups = cohorts(rows)
-    if invariance or sam or supcon or related or distill or challenge or spectrum or evidence_mix or dual_selection or geometry or mentor_roots or boundary or rotation or debias:
+    if neighborhood and (challenge or supcon or related):
+        raise ValueError("Choose a single feature loss")
+    if invariance or sam or supcon or related or distill or challenge or spectrum or evidence_mix or dual_selection or geometry or mentor_roots or boundary or rotation or debias or neighborhood:
         rivals, persistent = (t.cuda() for t in rival_targets(records, y))
         family = "supcon" if supcon else "sam" if sam else "fresh" if fresh else "invariance"
         if distill or related:
@@ -202,6 +220,8 @@ def train(run, epochs, initial, peak, seed, *, invariance=False, fresh=False, sa
             family = "rotation"
         if debias:
             family = "debias"
+        if neighborhood:
+            family = "neighborhood"
         run = make_run_dir(run / family)
         write_json(run / "split.json", split)
         print("Run:", run, flush=True)
@@ -261,6 +281,12 @@ def train(run, epochs, initial, peak, seed, *, invariance=False, fresh=False, sa
         extractor, head = model[:-2], model[-2:]
     if supcon:
         cfg["refinement"].update(supcon=supcon, temperature=.1, projection_head=False)
+    if neighborhood:
+        early, late, head = model[:4], model[4:-2], model[-2:]
+        reliable = ~groups["training_hard"].cuda()
+        cfg["refinement"]["neighborhood"] = dict(stages=["block2", "preclassifier"],
+            coefficient=neighborhood, temperature=.07, reference_max_oof_misses=1,
+            detached_bank=True, exclude_self=True, reference_size=int(reliable.sum()))
     if challenge:
         trunk, pool, head = model[:-4], model[-4:-2], model[-2:]
         cfg["refinement"].update(challenge=challenge, challenge_cells=1, challenge_fade_epochs=6)
@@ -383,7 +409,11 @@ def train(run, epochs, initial, peak, seed, *, invariance=False, fresh=False, sa
                 optimizer.zero_grad(set_to_none=True)
                 with torch.autocast("cuda", dtype=torch.float16):
                     batch_inputs = inputs.contiguous(memory_format=torch.channels_last)
-                    if challenge:
+                    if neighborhood:
+                        middle = early(batch_inputs)
+                        features = late(middle)
+                        logits = head(features)
+                    elif challenge:
                         maps = trunk(batch_inputs)
                         features = pool(maps)
                         logits = head(features)
@@ -405,6 +435,11 @@ def train(run, epochs, initial, peak, seed, *, invariance=False, fresh=False, sa
                         ce = ce + .2 * contrast_rival(logits, target[idx], rivals[idx], persistent[idx])
                     if supcon:
                         ce = ce + supcon * class_contrast(features, target[idx])
+                    if neighborhood:
+                        mids = torch.cat((middle.float().mean((2, 3)), .25 * middle.amax((2, 3)).float()), 1)
+                        early_loss = neighbor_loss(mids, target[idx], reliable[idx])
+                        late_loss = neighbor_loss(features, target[idx], reliable[idx])
+                        ce = ce + .5 * neighborhood * (early_loss + late_loss)
                     if distill:
                         ce = ce + distill * non_target_kl(logits, target[idx], teacher[idx], metadata["temperature"])
                     if mentor_roots:
@@ -519,7 +554,10 @@ if __name__ == "__main__":
     parser.add_argument("--mentors", type=Path, nargs=2, help="Two frozen same-split teachers for augmented-view KL")
     parser.add_argument("--rotation", type=float, default=0., help="Training-only quarter-turn loss weight")
     parser.add_argument("--debias", type=float, default=0., help="Weight of the fixed OOF prior in training only")
+    parser.add_argument("--neighborhood", type=float, default=0., help="Block-2 and final soft neighbor supervision")
     args = parser.parse_args()
+    if not math.isfinite(args.neighborhood) or args.neighborhood < 0:
+        parser.error("Expected finite nonnegative --neighborhood")
     if not math.isfinite(args.supcon) or args.supcon < 0:
         parser.error("Expected a finite nonnegative --supcon")
     if args.related and args.fresh:
@@ -546,4 +584,4 @@ if __name__ == "__main__":
           fresh=args.fresh, sam=args.sam, supcon=args.supcon, related=args.related, distill=args.distill,
           challenge=args.challenge, spectrum=args.spectrum, evidence_mix=args.evidence_mix,
           dual_selection=args.dual_selection, geometry=args.geometry, mentor_roots=args.mentors,
-          boundary=args.boundary, rotation=args.rotation, debias=args.debias)
+          boundary=args.boundary, rotation=args.rotation, debias=args.debias, neighborhood=args.neighborhood)
