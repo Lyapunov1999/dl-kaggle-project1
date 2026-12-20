@@ -1,5 +1,249 @@
 # CIFAR-10 训练实验
 
+## R：训练时识别方向
+
+参照 [Sun 等的联合旋转任务](https://proceedings.mlr.press/v119/sun20b/sun20b.pdf)的思路，只在训练阶段加入旋转监督，不增加投影层或推理参数，也不在测试时更新模型。B 的每个 batch 取打乱后的前 1/16 原图，生成 0/90/180/270 度四种无插值视图，用第二阶段的 256 个通道分成四组计算方向分数，旋转交叉熵系数 0.08。辅助前向单独使用批统计，不更新推理用的 BN 缓冲区。
+
+[训练记录](./runs/recent_hard/20261219T222200Z_1319a2ef/rotation/20261220T003002Z_35178f8d/training_scores.json)中第 22 轮锁定，训练 45,000 张和固定训练难例 3,137 张均全对。整簇验证 94.84%、随机留出 96.04%、[官方去重](./runs/recent_hard/20261219T222200Z_1319a2ef/rotation/20261220T003002Z_35178f8d/independent/summary.json)总体 95.45%、固定独立难例 99/386。比 M 改对 26 张、改错 33 张。#1074 与 #6688（猫）首次被正确识别，但[26 份候选](./runs/recent_hard/20261219T222200Z_1319a2ef/rotation/20261220T003002Z_35178f8d/official_hard_26.csv)仍有 108 张共同错题，不替换 M。
+
+[方向诊断](./runs/recent_hard/20261219T222200Z_1319a2ef/rotation/20261220T003002Z_35178f8d/orientation_probe.json)在锁定后进行。2,500 张整簇验证图的四个方向共 10,000 个视图，方向答对 74.32%；其中原 120 张验证难例的方向答对 58.96%，其余图 75.09%。这是方向任务，不是分类提高的证据。辅助信号已学到，但未转化为固定独立难例的整体增益。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+python refine_hard.py --run $r --epochs 24 --peak 0.06 --invariance --rotation 0.08
+$trial = "$r/rotation/<运行编号>"
+python frozen_hard.py --trial $trial --output "$trial/independent"
+python orientation.py --trial $trial --panel "$r/dual_selection/20261219T234609Z_95aad4cf/panel.json"
+```
+
+## Q：容易被像素扰动改变判断的训练图片
+
+只用训练图与训练折外结果找竞争类。对每类挑 300 张，优先选多次混淆到同一类的图片，再按真实类与竞争类分差排序。固定父模型，对每张图做两次单级 RGB 调整，逐通道最多改 2/255，保留原标签。3,000 张中，2,297 张有反复出现的竞争类别；父模型原来答对 2,907 张，其中 2,778 张在扰动后转错。B 的训练流程额外每轮回放这 3,000 张变体。
+
+[第 17 轮锁定](./runs/recent_hard/20261219T222200Z_1319a2ef/boundary/20261220T002342Z_28f2f8d6/training_scores.json)：训练 44,999/45,000，固定训练难例 3,137/3,137，整簇验证 94.48%。[独立评估](./runs/recent_hard/20261219T222200Z_1319a2ef/boundary/20261220T002342Z_28f2f8d6/independent/summary.json)随机留出 95.84%，官方总体 95.40%，固定难例 99/386。相对 M 改对 34、改错 41，仅 #5287（鹿）和 #6966（狗）是此前 24 份候选共同错题中首次改对的图片。仍有 110 张 [25 份候选全错](./runs/recent_hard/20261219T222200Z_1319a2ef/boundary/20261220T002342Z_28f2f8d6/official_hard_25.csv)。
+
+[锁定后的单视图扰动检查](./runs/recent_hard/20261219T222200Z_1319a2ef/boundary/20261220T002342Z_28f2f8d6/boundary_probe.json)只使用整簇验证集，未参与训练或选模。对于同一个父模型生成的扰动，B → Q 从 56.44% 提升至 78.88%；改由各模型自己产生扰动，则从 48.68% 降至 45.24%。这说明对固定来源扰动的适应不能代表一般鲁棒性。不替换 M。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+$b = "runs/recent_hard/20261219T222200Z_1319a2ef/invariance/20261219T222751Z_9e11a7ab"
+python refine_hard.py --run $r --epochs 24 --peak 0.06 --invariance --boundary
+$q = "$r/boundary/<训练打印的运行编号>"
+python frozen_hard.py --trial $q --output "$q/independent"
+python boundary_views.py --trial $q --reference $b
+```
+
+## 旧模型分数融合的可验证上限
+
+[复核程序](./fusion_bound.py)在冻结的 386 张独立图上逐一重放前 24 份权重，核对数据、模型哈希与全部 9,264 个首选预测，再分析各自十类分数。此前 112 张全错只约束从首选项中挑选，不足以约束完整分数融合。
+
+- 102 张图存在同一个竞争类别，在全部 24 个模型中都严格高于真实类别。即使允许每张图单独选择模型权重，只要权重非负、和为正、每个模型对各类别使用同一个系数，这些图仍无法判对。
+- 更一般地，若存在一个竞争类别分数的凸组合，在每个模型中都严格高于真实类别，那么对任意上述模型加权，组合分仍高于真实类，至少一个竞争类必胜。程序为每张图验证这个条件，不把数值求解失败当作证明，也不将测试标签用于训练或选择可部署权重。
+- [逐图证据](./runs/recent_hard/20261219T222200Z_1319a2ef/bounds24/bounds.json)：对原始 logits 有 107 张不可纠正，故最多 **279/386（72.28%）**；对原始 softmax 概率有 108 张不可纠正，故最多 **278/386（72.02%）**。这些是上界，不是可达到的精度。最小核验分差分别为 0.015625 和 0.00413。结论限于固定的 24 份六视图预测，不是其他权重、参数合并、分类别非线性方法或新训练模型的一般上限。
+
+```powershell
+python fusion_bound.py --archive "runs/recent_hard/20261219T222200Z_1319a2ef/paired_teacher/20261220T001410Z_32ac6b93" --output "outputs/fusion_check_new"
+```
+
+## P：同一增强视图上的双教师蒸馏
+
+[预检](./runs/recent_hard/20261219T222200Z_1319a2ef/mentor_pair.json)只看整簇验证集。M 与 O 的六视图 logits 直接平均后，对 2,500 张中的 2,390 张答对，比单独 M 多 12 张；但 120 张验证难例从 37 张减少到 34 张。这是互补性诊断，不是提交方案。
+
+学生沿用 B 的训练设置，仍是单个 96-small。M、O 只看学生训练时相同的课程训练图与增强。保留真实标签监督和难例加权，另加权重 0.4 的温度 2 蒸馏损失：只平均对当前视图判断正确的教师概率分布，无教师答对时该项为零。24 轮 1,080,000 张次中，两个教师都答对 1,064,911 次，只有一个答对 13,727 次，均错 1,362 次。推理不需要教师。
+
+[第 22 轮锁定](./runs/recent_hard/20261219T222200Z_1319a2ef/paired_teacher/20261220T001410Z_32ac6b93/training_scores.json)：训练 45,000 张和固定训练难例 3,137 张全对，整簇验证 95.04%，随机留出 95.92%，[官方去重](./runs/recent_hard/20261219T222200Z_1319a2ef/paired_teacher/20261220T001410Z_32ac6b93/independent/summary.json)总体 95.25%，独立难例 92/386。相对 M 改对 16 张、改错 30 张。两教师共同错判的 235 张中 P 纠正了 8 张，但均已有其他模型判对。[24 份预测](./runs/recent_hard/20261219T222200Z_1319a2ef/paired_teacher/20261220T001410Z_32ac6b93/official_hard_24.csv)仍有 112 张全错、71 张一致错误。没有理由用 [P 提交](./runs/recent_hard/20261219T222200Z_1319a2ef/paired_teacher/20261220T001410Z_32ac6b93/independent/submission.csv)替换 M。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+$m = "runs/recent_hard/20261219T222200Z_1319a2ef/merge/20261219T235258Z_3dc264a8"
+$o = "runs/recent_hard/20261219T222200Z_1319a2ef/muon/20261220T000627Z_e18db99b"
+$k = "runs/recent_hard/20261219T222200Z_1319a2ef/dual_selection/20261219T234609Z_95aad4cf"
+python paired_teacher.py --teachers $m $o --panel "$k/panel.json" --output "$r/mentor_pair_new.json"
+python refine_hard.py --run $r --epochs 24 --peak 0.06 --invariance --mentors $m $o
+$p = "$r/paired_teacher/<本次运行编号>"
+python frozen_hard.py --trial $p --output "$p/independent"
+```
+
+## O：保持 96-small 结构，从零训练 Muon 卷积权重
+
+[训练脚本](./train_muon.py)参考上游 [Airbench 94 Muon](https://github.com/KellerJordan/cifar10-airbench/blob/4c1b6d1e3889b037efadcfd5c0ea65b246592362/airbench94_muon.py) 的更新方式，但没有换成 94 网络。仅对九个可训练卷积核按输出通道展开，使用三步 Newton–Schulz 更新；白化偏置、BN 偏置和分类头仍用 Nesterov SGD。保留 96-small 的 4,846,648 个参数、原训练划分、原额外抽样和逐图权重；按抽样次数归一化权重，前十轮逐渐加权。卷积峰值学习率 0.12，线性衰减，BF16 混合精度，45 轮。分类头的步长按上游 /256 与本网络 /9 的输出比例换算，不保证在新宽度下最优。训练时长、初始化及其他训练细节与 M 不同，不是仅替换优化器的因果对照。
+
+[第 44 轮](./runs/recent_hard/20261219T222200Z_1319a2ef/muon/20261220T000627Z_e18db99b/training_scores.json)训练 45,000/45,000、固定训练难例 3,137/3,137；整簇验证 94.48%，随机留出 95.44%，[官方总体](./runs/recent_hard/20261219T222200Z_1319a2ef/muon/20261220T000627Z_e18db99b/independent/summary.json) 9,358/9,846（95.04%），固定难例 93/386。对比 M 改对 45、改错 58，不替换 M。O 首次纠正 #144（鸟）、#5620（鸟）、#5740（狗）。[23 份逐图对照](./runs/recent_hard/20261219T222200Z_1319a2ef/muon/20261220T000627Z_e18db99b/official_hard_23.csv)显示仍有 112 张全部判错，其中 71 张错误答案完全一致。只从已有首选项里挑答案最多可对 274/386 张，这不代表新模型的上限。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+python train_muon.py --run $r
+$o = "$r/muon/<运行编号>"
+python frozen_hard.py --trial $o --output "$o/independent"
+```
+
+## N：只从训练图中挖掘导致错判的取景变化
+
+[挖掘脚本](./geometry_mining.py)冻结同一整簇随机对照，逐张比较原图与八个视图（上下左右各平移 3 像素、旋转 ±10°、中心采样尺度 0.85 和 1.15）。训练单视图本来正确的 44,898 张中，有 3,955 张至少在一个视图出错，其中 1,133 张属于原有 3,137 张训练难例。最坏分差出现在 0.85 中心采样尺度（放大并裁边）的有 2,651 张；这一变化也涉及插值，不是主体大小的独立因果证据。
+
+每类优先选从对变错的图，不足则用最坏分差最小的正确样本补足 300 个，总计 [3,000 个训练样本](./runs/recent_hard/20261219T222200Z_1319a2ef/geometry/20261219T235905Z_fa3bd28c/geometry.csv)，其中 2,843 个真实翻转。保留 B 的训练和原有权重，在每轮各增加一张最困难视图，隔轮水平镜像，不二次放大难例权重。每类每轮总权重约 4,800；更新次数与 B 相同，实际前向图数更多。
+
+[第 23 轮](./runs/recent_hard/20261219T222200Z_1319a2ef/geometry/20261219T235905Z_fa3bd28c/training_scores.json)训练 45,000 张与固定训练难例 3,137 张均全对。**[未参与挖掘的复合变换](./runs/recent_hard/20261219T222200Z_1319a2ef/geometry/20261219T235905Z_fa3bd28c/geo_probe.json)** 要求原图和四个新视图全部正确：B → N 在 3,955 张易受扰动训练图上为 3,551 → 3,883，在 2,500 张未训练的整簇验证图上仅 2,136 → 2,138。说明对训练图片的其他位置和视角更稳定，未体现为陌生图片的同等收益。
+
+正常六视图整簇验证 94.68%，随机留出 96.08%，[官方去重总体](./runs/recent_hard/20261219T222200Z_1319a2ef/geometry/20261219T235905Z_fa3bd28c/independent/summary.json) 95.45%，386 张独立难例 102/386（相对 B 改对 40、改错 41），未超过 M 的 106/386。[22 份候选](./runs/recent_hard/20261219T222200Z_1319a2ef/geometry/20261219T235905Z_fa3bd28c/official_hard_22.csv)仍共同错 115 张。原 386 张和 3,137 张定义不变。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+$b = "runs/recent_hard/20261219T222200Z_1319a2ef/invariance/20261219T222751Z_9e11a7ab"
+python refine_hard.py --run $r --epochs 24 --peak 0.06 --invariance --geometry
+$n = "$r/geometry/<训练打印的运行编号>"
+python frozen_hard.py --trial $n --output "$n/independent"
+python geo_probe.py --reference $b --trial $n
+```
+
+## M：同源权重合并
+
+[合并脚本](./merge_airbench.py)借鉴 [Model Soups（ICML 2022）](https://proceedings.mlr.press/v162/wortsman22a.html)，只合并从同一对照权重继续训练的 96-small。排除不同初始化的 C，K/L 只保留 K，防止同一条训练轨迹重复计权。比较十份权重与按整簇验证排序的前五份，各自尝试直接平均、把平均参数增量缩放到各成员距父模型的均方根距离（倍率上限 2）。仅在 FP32 合并模型参数，BN 统计全部用相同顺序的 45,000 张训练图重估。部署时仍为一个 4,846,648 参数的模型。
+
+[四种候选](./runs/recent_hard/20261219T222200Z_1319a2ef/merge/20261219T235258Z_3dc264a8/selection.json)先检查训练困难组门槛，再比较整簇验证与固定开发难例正确数。锁定 D、E、B、K、A 五份增量均值乘 1.372635 的版本。记录的 epoch 是候选序号，并非实际训练轮次。[训练集 45,000/45,000、训练难例 3,137/3,137](./runs/recent_hard/20261219T222200Z_1319a2ef/merge/20261219T235258Z_3dc264a8/training_scores.json)均通过 95% 门槛。
+
+| 模型 | 整簇验证 | 随机留出 | 官方去重总体 | 独立难例 |
+| --- | ---: | ---: | ---: | ---: |
+| B | 95.00% | 95.80% | 95.56% | 103/386 |
+| [B 仅重估 BN](./runs/recent_hard/20261219T222200Z_1319a2ef/merge/20261219T235508Z_90012587/independent/summary.json) | 94.48% | 95.96% | 95.31% | 101/386 |
+| [M 合并并重估 BN](./runs/recent_hard/20261219T222200Z_1319a2ef/merge/20261219T235258Z_3dc264a8/independent/summary.json) | 95.12% | 96.16% | 95.62% | 106/386 |
+
+M 在固定难例上相对 B 改对 29、改错 26，净增 3 张，仍未达到 367/386。#5076（卡车）首次改对，仍有 115 张在[21 份候选预测](./runs/recent_hard/20261219T222200Z_1319a2ef/merge/20261219T235258Z_3dc264a8/official_hard_21.csv)中全部判错。这个计数不含单独重估 BN 的诊断对照。[M 提交](./runs/recent_hard/20261219T222200Z_1319a2ef/merge/20261219T235258Z_3dc264a8/independent/submission.csv)与 B 相差 96 张，无法判定私榜净收益。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+$k = "runs/recent_hard/20261219T222200Z_1319a2ef/dual_selection/20261219T234609Z_95aad4cf"
+$runs = (Get-Content "$k/competition_20.json" -Raw | ConvertFrom-Json).runs
+$members = foreach ($key in 'ABDEFGHIJK'.ToCharArray()) { $runs.PSObject.Properties[[string]$key].Value }
+python merge_airbench.py --run $r --panel "$k/panel.json" --members @members
+# 仅校准 B 的 BN 时，将 @members 改为 $runs.B
+$m = "$r/merge/<新输出编号>"
+python frozen_hard.py --trial $m --output "$m/independent"
+```
+
+## K/L：同一次训练按整体或难例成绩选模
+
+继续使用 B 的 96-small 架构、难例加权及增强，训练种子改为 5032。训练前由同一整簇划分的三个旧模型（随机对照、低相似度重采样、折外加权）选定至少两个模型判错的 [120 张验证图](./runs/recent_hard/20261219T222200Z_1319a2ef/dual_selection/20261219T234609Z_95aad4cf/panel.json)。**它们不是 386 张独立难例**。两种选模都优先满足原来的训练困难组门槛。K 先看验证总正确数；L 先看这 120 张的正确数，再看总体。两份权重来自同一次 24 轮训练，[同时锁定](./runs/recent_hard/20261219T222200Z_1319a2ef/dual_selection/20261219T234609Z_95aad4cf/lock.json)后才评估独立集。两组固定 3,137 张训练难例均全对。
+
+| 选模 | 轮次 | 训练总体 | 整簇验证 | 验证难例 | 官方去重总体 | 固定独立难例 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [K 整体优先](./runs/recent_hard/20261219T222200Z_1319a2ef/dual_selection/20261219T234609Z_95aad4cf/independent/summary.json) | 23 | 45,000/45,000 | 95.00% | 27/120 | 95.43% | 99/386 |
+| [L 难例优先](./runs/recent_hard/20261219T222200Z_1319a2ef/dual_selection/20261219T234609Z_95aad4cf/hard_first/independent/summary.json) | 15 | 44,998/45,000 | 94.56% | 37/120 | 95.19% | 100/386 |
+
+验证难例净增 10 张，但独立难例仅改对 19、改错 18，官方总体反而减少 24 张。另对 A–J 十个已锁定模型作[回顾性检验](./runs/recent_hard/20261219T222200Z_1319a2ef/dual_selection/20261219T234609Z_95aad4cf/transfer.json)：与独立难例正确数的 Spearman 相关系数，验证总体约 0.35、验证难例约 0.18。移除任意一个模型后后者范围约 −0.03 到 0.36，样本量小且训练方法相关；不能把这个验证子集当作可靠的外部成绩预测器。K 和 L 是两个权重，不是两次独立复现。[20 份逐图结果](./runs/recent_hard/20261219T222200Z_1319a2ef/dual_selection/20261219T234609Z_95aad4cf/official_hard_20.csv)中仍有 116 张全错。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+python refine_hard.py --run $r --epochs 24 --peak 0.06 --invariance --seed 5032 --dual-selection
+$k = "$r/dual_selection/<运行编号>"
+python frozen_hard.py --trial $k --output "$k/independent"
+python frozen_hard.py --trial "$k/hard_first" --output "$k/hard_first/independent"
+python selector_transfer.py --run $k --archive "runs/recent_hard/20261219T222200Z_1319a2ef/evidence_mix/20261219T233929Z_36fe4a53/competition_18.json"
+```
+
+## J：共同错题盲读与低响应区域混合
+
+[盲读图册](./runs/recent_hard/20261219T222200Z_1319a2ef/blind_read/review.html)收录 17 个模型全错的 120 张图。将固定 386 张独立难例和另外 126 张按近似类别比例抽取的非难例混排，两次用不同的随机顺序、仅提供放大的原图和十类选项，让两个隔离的 AI 会话逐张盲读。它们是同类模型的两次读图，不是人类标注、独立训练的分类器或对数据集真值的裁决。盲读结果仅用于诊断，未用于训练、阈值选择、提交或改标签。
+
+| 分组 | 第一次答对 | 第二次答对 | 两次都对 | 两次给同一错误答案 |
+| --- | ---: | ---: | ---: | ---: |
+| 对照 126 张 | 112 | 115 | 107 | 5 |
+| 独立难例 386 张 | 202 | 197 | 156 | 104 |
+| 其中 17 个模型全错的 120 张 | 49 | 51 | 39 | 45 |
+
+[原始统计](./runs/recent_hard/20261219T222200Z_1319a2ef/blind_read/results.json)与[逐行记录](./runs/recent_hard/20261219T222200Z_1319a2ef/blind_read/inspection.csv)。在 39 张两次盲读都对的共同错题中，28 张旧模型连错答都一致，34 张在对照模型最近 20 个训练特征中没有同类。说明部分共同错误在其他视觉判断方式下可以纠正，但不能把盲读成绩当作 Airbench 的准确率。
+
+[J 训练](./evidence_mix.py)保持 B 的网络、数据划分和难例权重。用训练集对照模型的末层特征，在训练图的 3×3 位置中保护对真实类贡献最大的五处及并列位置。半批样本在低贡献处最多混入 65% 随机训练图的模糊版本，最后六轮衰减。此前特别不稳定的图片仍保留干净视图。该掩码不是分割标签，不能保证只改变背景。
+
+第 24 轮锁定：[训练集](./runs/recent_hard/20261219T222200Z_1319a2ef/evidence_mix/20261219T233929Z_36fe4a53/training_scores.json) 45,000/45,000、训练难例 3,137/3,137，整簇验证 94.76%。[独立评估](./runs/recent_hard/20261219T222200Z_1319a2ef/evidence_mix/20261219T233929Z_36fe4a53/independent/summary.json)随机留出 96.08%，官方去重总体 95.48%，固定难例 93/386。相对 B 改对 32、改错 42。原始 120 张共同错题只救回 #3980（马），[18 个模型](./runs/recent_hard/20261219T222200Z_1319a2ef/evidence_mix/20261219T233929Z_36fe4a53/official_hard_18.csv)还共同错 119 张。保留 B，不将 J 的训练满分解释为泛化达标。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+$i = "runs/recent_hard/20261219T222200Z_1319a2ef/spectrum/20261219T232718Z_8fe93dbe"
+python refine_hard.py --run $r --epochs 24 --peak 0.06 --invariance --evidence-mix 0.65
+$j = "$r/evidence_mix/<本次运行编号>"
+python frozen_hard.py --trial $j --output "$j/independent"
+# 以下复核原有两次盲读，读取已保存的答案，不生成新答案。
+python blind_check.py evaluate --directory "$r/blind_read" --previous "$i/official_hard_17.csv" --trial $j
+```
+
+## I：频谱线索与跨图幅度混合
+
+先在 45,000 张训练图上做[折外诊断](./spectrum_study.py)：移除每通道均值、标准化对比度，仅用傅里叶幅度训练三折岭分类器，不使用相位。按每类真实类别得分从低到高分五组，每组 9,000 张，CNN 反复错判数依次为 1,127、762、542、409、297。[1,503 张稳定错题](./runs/recent_hard/20261219T222200Z_1319a2ef/spectrum_study.json)中，幅度分类器排除真值后的首选类别与 CNN 的错误答案相同 519 次；在相同真实类和折内打乱配对，2,000 次置换平均约 294 次。此关联不证明纹理是错判原因。
+
+I 保留 B 的网络、父权重、抽样、种子和损失。参考 [FACT](https://arxiv.org/abs/2105.11120) 和 [APR](https://arxiv.org/abs/2108.08487)，在原几何和颜色增强之外的另一半批次上，先混入随机训练图 0–40% 的非直流幅度，保持原图相位、均值和标签；极易错的样本沿用原无遮挡视图。独立随机数流；最后 6 轮逐渐降低混合强度。
+
+[单视图压力测试](./runs/recent_hard/20261219T222200Z_1319a2ef/spectrum/20261219T232718Z_8fe93dbe/spectrum_probe.json)用 2,500 张整簇验证图和四组相同的训练供体抽样，不是 10,000 张独立图片。40% 异类混合下，B 到 I 从 87.61% 升到 90.94%；相同类与不同类供体引起的差距从 2.26 降至 0.92 个百分点。然而[第 18 轮锁定权重](./runs/recent_hard/20261219T222200Z_1319a2ef/spectrum/20261219T232718Z_8fe93dbe/training_scores.json)虽在训练总体、3,137 张训练难例全对，六视图整簇验证为 94.64%，[官方去重总体](./runs/recent_hard/20261219T222200Z_1319a2ef/spectrum/20261219T232718Z_8fe93dbe/independent/summary.json)为 95.12%，固定难例 96/386。与 B 相比改对 34 张、改错 41 张；[前 16 个模型的 120 张共同错题](./runs/recent_hard/20261219T222200Z_1319a2ef/spectrum/20261219T232718Z_8fe93dbe/official_hard_17.csv)没有一张被 I 修正。合成扰动改善没有转化为独立难例收益，不替换 B。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+$b = "runs/recent_hard/20261219T222200Z_1319a2ef/invariance/20261219T222751Z_9e11a7ab"
+python spectrum_study.py --output "$r/new_spectrum_study.json"
+python refine_hard.py --run $r --epochs 24 --peak 0.06 --invariance --spectrum 0.4
+$i = "$r/spectrum/<本次运行编号>"
+python frozen_hard.py --trial $i --output "$i/independent"
+python spectrum_probe.py --base $b --trial $i
+```
+
+## H：训练时遮挡最有影响的特征位置
+
+借鉴[表征自挑战](https://publications.ri.cmu.edu/storage/publications/2020/07/RSC_ECCV2020.pdf)，在 B 配方上仅增加训练损失，不改网络和推理。对于已正确分类的样本，固定原本最强的竞争类别，计算从末层 3×3 特征图中移除每个位置会使分类分差减少多少。若最大降幅为正，用 40% 遮挡后的交叉熵和 60% 原始交叉熵，最后六轮逐步撤去遮挡。已判错的图片仍按原有难例加权训练。遮挡的是特征位置，并不等价于删除某一块原图。
+
+[训练记录](./runs/recent_hard/20261219T222200Z_1319a2ef/challenge/20261219T231530Z_0ed513b3/training_scores.json)：同种子、同初始化、同 24 轮预算，按训练门槛与整簇验证选中第 17 轮。45,000 张训练图、3,137 张训练难例均全对。整簇验证 94.68%，随机留出 95.88%，[去重官方测试](./runs/recent_hard/20261219T222200Z_1319a2ef/challenge/20261219T231530Z_0ed513b3/independent/summary.json) 95.46%。386 张独立难例中答对 99 张（25.65%），相对 B 改对 34 张、改错 38 张，未超过 B 的 103 张，更未达到目标 367 张。
+
+[单视图机制检验](./runs/recent_hard/20261219T222200Z_1319a2ef/challenge/20261219T231530Z_0ed513b3/spatial_probe.json)：将九个位置分别遮挡，整簇验证中至少一次改变答案的图片从 B 的 40 张降至 H 的 22 张，但原图及九次遮挡都正确的仅从 2,333 增至 2,335。稳定不等于正确。原 15 个模型全错的 121 张中，只有 #9641（鸟）被 H 首次纠正。[16 模型复查](./runs/recent_hard/20261219T222200Z_1319a2ef/challenge/20261219T231530Z_0ed513b3/official_hard_16.csv)仍有 120 张全错，其中 78 张答案一致。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+$b = "runs/recent_hard/20261219T222200Z_1319a2ef/invariance/20261219T222751Z_9e11a7ab"
+python refine_hard.py --run $r --epochs 24 --peak 0.06 --invariance --challenge 0.4
+$h = "$r/challenge/<训练输出编号>"
+python frozen_hard.py --trial $h --output "$h/independent"
+python spatial_probe.py --base $b --trial $h
+```
+
+## 折外非目标蒸馏：G
+
+维持 B 的网络、初始化、采样、难例权重、随机种子和 24 轮训练，另加系数 0.5 的[非目标类别蒸馏](./oof_distill.py)。借鉴 [Zhao 等的 DKD](https://arxiv.org/abs/2203.08679)，这里只蒸馏非目标部分，不把教师的错误首选当真值。每张训练图取未见过它的同一折教师在第 12、15、18 轮的预测，删除真实类后在其余九类按温度 2 求概率，平均三次分布。用温度平方缩放逐图 KL 损失，保留真实标签交叉熵和易混类别分差约束。核对折号、索引、预测、划分与权重文件哈希；不使用外部、验证或留出标签生成教师。三次快照不是三份独立模型。
+
+[G 锁定第 21 轮](./runs/recent_hard/20261219T222200Z_1319a2ef/distill/20261219T230828Z_74bfd58b/training_scores.json)：训练 45,000/45,000，固定训练困难 3,137/3,137，整簇验证 94.52%。[独立评估](./runs/recent_hard/20261219T222200Z_1319a2ef/distill/20261219T230828Z_74bfd58b/independent/summary.json)为留出 96.04%、去重官方总体 95.41%、固定独立困难 93/386。相对 B（103/386）改对 29、改错 39；不替换 B。此前 14 个模型全错的 #1913（蛙）、#9117（狗）此次首次改对。去重行号不是竞赛 ID。
+
+[15 模型独立逐图对照](./runs/recent_hard/20261219T222200Z_1319a2ef/distill/20261219T230828Z_74bfd58b/official_hard_15.csv)中 121 张全错，82 张连错误类别都一致。即使事后挑选每张图最好的首选答案，也只有 265/386，离目标 367/386 还差 102 张。这个上限仅针对现有首选项，不是其它模型的理论极限。[竞赛逐图对照](./runs/recent_hard/20261219T222200Z_1319a2ef/distill/20261219T230828Z_74bfd58b/competition_15.csv)有 462 张分歧；没有竞赛真值，不将分歧视为错误。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+python refine_hard.py --run $r --epochs 24 --peak 0.06 --invariance --distill 0.5
+$g = "$r/distill/<训练输出编号>"
+python frozen_hard.py --trial $g --output "$g/independent"
+# $b 到 $f 指以下各实验的对应运行目录，按字母顺序传入。
+python compare_recent.py --primary $r --other $b --fresh $c --extra $d $e $f $g --include-hard --output $g
+```
+
+## 共同错题的来源、训练近邻与回放
+
+386 张是**官方 CIFAR-10 测试集的困难子集，不是课程 Kaggle 私榜**。本机的 `data/cifar-10-batches-py/test_batch` 原有 10,000 张。剔除与竞赛图相同或镜像的 18 张、另 136 张近重复后保留 9,846 张。此前固定的五个模型（96、96-small、RegMixup、翻转 1409、历史最佳对照）至少三个答错的共 386 张。[固定名单](./frozen_hard.py)用 ID 摘要核验。八个旧模型加 A–D 均错的 126 张是其中子集，不重新定义目标。
+
+[近邻图册](./runs/recent_hard/20261219T222200Z_1319a2ef/neighbors_ef/neighbors.html)和[逐图记录](./runs/recent_hard/20261219T222200Z_1319a2ef/neighbors_ef/neighbors.csv)展示查询图、训练集中最相似的三张、以及已知标签后筛出的最相似三张同类图。ID 是去重后行号。检索用整簇随机对照的分类前特征，减去 45,000 张训练图的中心后计算余弦相似度。前 20 个训练近邻里没有任何同类的比例为：共同错题 115/126，其他难例 106/260，剩余图片 80/9,460。这是**模型表征**中的错位，并不等于数据中根本没有同类图。对照模型本身参与了共同错题筛选；用未参与该筛选的新 E、F [重新提取特征](./runs/recent_hard/20261219T222200Z_1319a2ef/neighbor_audit/comparison/feature_comparison.json)，同一批 126 张中分别仍有 115、114 张前 20 名没有同类。
+
+**诊断和训练严格分开**：不把官方图片、上述查询结果或其标签输入训练。两组均沿用 B 的架构、父权重、种子、24 轮与选模准则，分别在 B 上改一个方向：
+
+- E 在现有 352 维特征上加单视图[监督对比损失](https://arxiv.org/abs/2004.11362)（温度和系数均 0.1），不加投影头。[结果](./runs/recent_hard/20261219T222200Z_1319a2ef/supcon/20261219T225604Z_27f35961/independent/summary.json)：验证 95.04%，官方总体 95.55%，固定难例 103/386，与 B 相比改对 37、改错 37。原 126 张中救回 #9828（鸟，12 个模型均预测蛙）。
+- F 从三次折外预测都错到同一个类别的 1,503 张**训练图**出发，利用训练对照网络第二阶段特征，各找两张同类图与一张被混淆类别的相似图，近邻须在三次折外预测中至少对两次。共涉及 3,699 张不同近邻。[每组清单](./runs/recent_hard/20261219T222200Z_1319a2ef/related/20261219T225916Z_e030e623/training_groups.csv)全部来自 45,000 张训练图。每轮在原样本上额外回放 6,012 张次，不遮挡额外视图；限制重复近邻总权重并维持各类总权重一致。附加组内距离约束，不增加模型参数。[结果](./runs/recent_hard/20261219T222200Z_1319a2ef/related/20261219T225916Z_e030e623/independent/summary.json)：验证 94.88%，官方总体 95.14%，固定难例 81/386，比 B 改对 28、改错 50。原 126 张中救回 #3652（狗）与 #4526（卡车），但总体未改善。
+
+E、F 的训练集与训练难例均全对。两者合计在 126 张中纠正 3 张不同的图片，不代表有单个模型纠正了全部 3 张。现有方法没有达到独立困难集 95% 的目标。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+python refine_hard.py --run $r --invariance --epochs 24 --peak 0.06 --supcon 0.1
+python refine_hard.py --run $r --invariance --epochs 24 --peak 0.06 --related
+$e = "$r/supcon/<E 编号>"
+$f = "$r/related/<F 编号>"
+python frozen_hard.py --trial $e --output "$e/independent"
+python frozen_hard.py --trial $f --output "$f/independent"
+python inspect_neighbors.py --output "$r/neighbors_ef" --outcomes $e $f
+python inspect_neighbors.py --output "$r/neighbor_audit/comparison" --compare "runs/recent_hard/20261219T222200Z_1319a2ef/invariance/20261219T222751Z_9e11a7ab" $e $f
+```
+
 ## 固定难例复测：推理视图与 SAM
 
 **推理视图。** [hard_views.py](./hard_views.py) 使用 B 的锁定权重。在 2,500 张整簇验证图里，用同一划分的随机对照、相似度重采样和折外加权模型定义 120 张至少两者判错的开发难例。七个候选中先排除降低整体验证正确数的，再按开发难例正确数、总体正确数、推理成本排序。选择记录先落盘，再加载官方评估数据；不按独立集或竞赛图挑视图。
@@ -418,3 +662,42 @@ python predict.py --run-dir outputs/private_research/20261219T033624Z_cee8c3af -
 
 这个实验模型的本地验证准确率为 **95.16%**，在预先固定的 625 张竞赛相似验证图上为
 **91.20%**，两项均低于原模型（96.16%、93.28%）。这些是本地开发指标，不是 Kaggle 私榜分数。
+
+## 类内外观偏差：样本加权与颜色回放对照
+
+[离线错题图册](./runs/context/20261219T231745Z_004a7abe/review.html) · [历史诊断](./runs/context/20261219T231745Z_004a7abe/diagnosis.json) · [新划分](./runs/context/20261219T231745Z_004a7abe/split.json) · [每张图的实际权重](./runs/context/20261219T231745Z_004a7abe/weights.csv) · [配对分数](./runs/context/20261219T231745Z_004a7abe/scores.json)
+
+**诊断。** 课程标签每类 5,000 张。旧整簇训练集每类 4,500 张，折外第 12、15、18 轮至少两次错共 3,137 张；三次都错成同一类共 1,503 张。其中狗→猫 177、猫→狗 175、鸟→飞机 62、狗→马 59、飞机→船 53。它们是每折同一模型的不同轮次，不是三次独立实验。图册可展开查看全部 1,503 张和新验证集上加权改对、改错及仍错的图片。
+
+把 32×32 图片中央 24×24 区域排除，只取上下左右四条边的颜色、标准差、色差与相邻像素变化。按旧折号，用 [ExtraTrees](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.ExtraTreesClassifier.html) 只在另外两折拟合，猜对 19,200/45,000。用它给真类的分数在同类内部排序，最低十分位反复错 732/4,500，最高十分位 103/4,500。十类各自最低两成的错率都高于最高两成。边缘可能包含主体，不能当成纯背景。这是提出假设的旧数据，和新验证集有重合，不用旧模型、旧错题 ID 或旧分数赋权。
+
+**重训。** 保留原 seed 42 的 2,500 张随机留出。用 seed 7319 对其余图片在每类内重新聚成 64 个外观簇，整簇抽出每类 250 张，共 37 簇，和上次整簇验证集仅重合 68 张。三组用相同的 45,000 张训练图、每类 620 个随机重复视图、96-small 网络、种子 2026、37 轮及 1,850 步；从零训练，取末轮六视图。加权组仅用新训练集重新分三折（种子 2309）估计边缘典型度。每类最低 10% 原倍率 1.65，接下来的 20% 为 1.30，其他为 1；按实际重复次数归一，使每类每轮总权重仍为 5,120。没有改标签。
+
+另做一组探索性实验，不加权，保留全部原图，仅把额外 6,200 张回放图和训练集内随机供图一一配对（固定种子 913）。参考 [AdaIN](https://arxiv.org/abs/1703.06868) 的统计量匹配思路，但直接在像素上做：每通道标准差比限制在 0.5–2，匹配供图均值与受限标准差后，以 70% 的比例混回原图。标签和空间结构来自回放图，不混合供图的标签。供图 ID 见配置。此组是在看到前两组结果之后追加的，不是预注册的独立验证。
+
+评估用新训练集拟合边缘分类器，在各评估集内按真类分别划档。另用五折分类器只根据边缘区分随机留出和未标注竞赛图，取留出中最像竞赛来源的 500 张做描述性比较；两种分组都不参与训练或选模。固定难例沿用五个旧模型至少三个答错的名单。官方测试图按原审计排除精确、镜像和近重复。所有分组均非 Kaggle 私榜。
+
+[加权配对记录](./runs/context/20261219T231745Z_004a7abe/scores.json)和[颜色回放配对记录](./runs/context/20261219T231745Z_004a7abe/style/scores.json)如下，三份模型和提交文件在各自运行目录。
+
+| 评估对象 | 等权对照 | 类内加权 | 颜色回放 |
+| --- | ---: | ---: | ---: |
+| 整簇验证 2,500 | 94.60% | 94.20% | 94.32% |
+| 随机留出 2,500 | 96.00% | 95.96% | 96.40% |
+| 其中固定难例 85 | 17 | 13 | 19 |
+| 去重官方测试 9,846 | 95.64% | 95.42% | 95.46% |
+| 其中边缘最不典型 1,971 | 91.32% | 92.14% | 91.98% |
+| 其中固定难例 386 | 83 | 88 | 75 |
+
+固定官方难例中，155 张在边缘最不典型的两成，只有 28 张在最典型的两成。加权对官方不典型组改对 39、改错 23，但在其余图片净少答对 38 张。随机留出难例中 52 张三组皆错，其中猫狗鸟 30 张。仅看边缘区分竞赛来源和留出来源的折外 AUC 为 0.594，最像竞赛的 500 张依次答对 481、480、481 张。加权和回放各改变了对照的 135、144 个竞赛预测。单种子下没有整体改善证据，不替换旧模型，未上传。
+
+复现需上文的 Airbench 参考代码、CUDA 和 scikit-learn。第一条训练命令会依次训练对照和加权组。历史诊断和图册需要旧折外记录，评估省去 `--audit` 时无需已有外部数据和旧困难集。
+
+```powershell
+python train_context.py
+$r = "runs/context/<训练输出编号>"
+python train_context.py --run $r --style
+python context_audit.py --output $r
+python score_context.py --run $r --audit
+python score_context.py --run $r --audit --style
+python context_gallery.py --run $r
+```

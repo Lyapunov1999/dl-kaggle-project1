@@ -53,6 +53,10 @@ def load_series(run, variant, digest):
     folder = run / variant
     checkpoint = torch.load(folder / "final.pt", map_location="cpu", weights_only=True)
     cfg = checkpoint["config"]
+    # The first geometry run saved view coordinates as tuples; JSON stores arrays.
+    geometry = cfg.get("refinement", {}).get("geometry")
+    if geometry and isinstance(geometry["views"], tuple):
+        geometry["views"] = [list(view) for view in geometry["views"]]
     if (cfg != read_json(folder / "config.json") or cfg["variant"] != variant
             or cfg["split_sha256"] != digest or cfg["tta"] != 2):
         raise ValueError(f"Incompatible run: {folder}")

@@ -37,9 +37,9 @@ def select_clusters(sizes, target, generator):
     raise ValueError("Cannot reach the requested holdout size with whole clusters")
 
 
-def cluster_split(images, labels, ids, manifest):
+def cluster_split(images, labels, ids, manifest, *, seed=20261219):
     # No pretrained model or previously fitted features enter the split.
-    gen = torch.Generator().manual_seed(20261219)
+    gen = torch.Generator().manual_seed(seed)
     held = torch.zeros(len(labels), dtype=torch.bool)
     groups = torch.zeros_like(labels)
     for label in range(10):
@@ -54,7 +54,7 @@ def cluster_split(images, labels, ids, manifest):
         held[idx] = torch.isin(nearest, torch.tensor(chosen))
         groups[idx] = label * 64 + nearest
     info = dict(manifest, split_policy="whole within-class appearance clusters; original seed-42 test unchanged",
-                cluster_seed=20261219, cluster_count_per_class=64, iterations=25)
+                cluster_seed=seed, cluster_count_per_class=64, iterations=25)
     for name, mask in (("train", ~held), ("val", held)):
         info[name + "_ids"] = ids[mask].tolist()
         info[name + "_clusters"] = groups[mask].tolist()

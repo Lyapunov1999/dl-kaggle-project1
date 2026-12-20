@@ -4,10 +4,17 @@ import torch
 
 from frozen_hard import metric, vote_metrics
 from mine_recent import hard_weights
-from refine_hard import cohorts, contrast_rival, random_style, rival_targets, sharpness_step
+from refine_hard import cohorts, contrast_rival, random_style, rival_targets, selection_key, sharpness_step
 
 
 class RecentHardTest(unittest.TestCase):
+    def test_validation_criteria_are_distinct_and_preserve_fit_gate(self):
+        epochs = [(False, 2500, 3137, 120), (True, 2375, 3137, 33),
+                  (True, 2357, 3135, 38), (True, 2358, 3132, 38)]
+        self.assertEqual(max(range(4), key=lambda i: selection_key(*epochs[i][:3])), 1)
+        self.assertEqual(max(range(4), key=lambda i: selection_key(*epochs[i])), 3)
+        self.assertEqual(selection_key(*epochs[1][:3]), (True, 2375, 3137))
+
     def test_sam_restores_weights_and_bn_but_retains_second_gradient(self):
         model = torch.nn.Sequential(torch.nn.Linear(3, 4), torch.nn.BatchNorm1d(4))
         x = torch.randn(10, 3)
