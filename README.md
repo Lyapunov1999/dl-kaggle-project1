@@ -1,5 +1,29 @@
 # CIFAR-10 训练实验
 
+## X：训练时约束中间特征，复核 39 份预测
+
+[100 张原共同错题的对照图册](./runs/recent_hard/20261219T222200Z_1319a2ef/neighborhood/20261220T012554Z_fa3f80f3/cases_39.html)把近期首次纠正的 3 张放在前面；[全部 386 张、39 份预测与错误交集](./runs/recent_hard/20261219T222200Z_1319a2ef/neighborhood/20261220T012554Z_fa3f80f3/cross_split_39.json)。32 份原系列记录加上另一训练划分的 4 份外观对照和 3 份回放实验，都是已有固定 386 张的首选预测。没有拿异划分数据训练或投票。原先 33 份全错的 100 张中，#7999（猫）只有 V 答对，#3149（狗）只有 X 答对，#5326（猫）只有另一划分的均衡续训答对。**97 张在 39 份预测中仍全错，其中 57 张错成同一类**。这 97 张中有鸟 20、猫 18、狗 15 张。这里只能说明这些运行尚未解决它们，不能证明永远解不了；也不能把不同模型各答对一张算成某个模型的成绩。
+
+**原来训练里的错题不同。** [训练图 #18310](./train_images/train_18310.png)在课程标签中是卡车，原来的三份同划分预测都选狗，18 次裁剪也全部错。U、V、W 都仍选狗。X 在训练时给它的归一化权重是 9.43，保留完整取景，最终预测为卡车。该图很难辨认；没有据此修改课程标签。X 最终对 [45,000 张训练图、3,137 张训练难例和原先三份都错的 14 张](./runs/recent_hard/20261219T222200Z_1319a2ef/neighborhood/20261220T012554Z_fa3f80f3/training_scores.json)全部答对。拟合训练图不等于学会没看过的图片。
+
+**检验第二组卷积以后的相似度偏移。** X 在 B 的训练配方上只加[两层近邻损失](./refine_hard.py)：第二组的通道均值与 0.25 倍最大值拼接、分类前的池化特征各算一次。按批居中、归一化、点积除以 0.07 后计算同类概率质量的负对数。排除自身，只拿折外错不超过一次的训练图作参考（合计 41,863 张，可在批内出现），参考端不回传梯度；无可靠同类则跳过该项。两层平均后系数 0.15。没有新增模型参数，测试时不做检索。仍以训练各组过线、整簇开发优先选权重。
+
+第 22 轮锁定，开发 2,375/2,500、随机留出 2,400/2,500、[官方去重 9,415/9,846、固定难例 95/386](./runs/recent_hard/20261219T222200Z_1319a2ef/neighborhood/20261220T012554Z_fa3f80f3/independent/summary.json)。相对 B 改对 29 张、改错 37 张，相对 M 改对 23 张、改错 34 张。[逐层诊断](./runs/recent_hard/20261219T222200Z_1319a2ef/neighborhood/20261220T012554Z_fa3f80f3/layer_audit/summary.json)在原 100 张中，第二组前 20 名没同类的图 B → X 为 52 → 62，分类前为 95 → 91。#3149 分类前由 20 鹿变成 20 狗，但未观察到预期的普遍改善。保留 [X 提交](./runs/recent_hard/20261219T222200Z_1319a2ef/neighborhood/20261220T012554Z_fa3f80f3/independent/submission.csv)用于复核，不替换 [M 提交](./runs/recent_hard/20261219T222200Z_1319a2ef/merge/20261219T235258Z_3dc264a8/independent/submission.csv)。两者去重整体相同，M 在固定难例上多对 11 张。95% 需要 367 张，M 为 106 张。官方数据经多次复核，不是全新盲测；无私榜标签。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+$u = "runs/recent_hard/20261219T222200Z_1319a2ef/dynamic/20261220T005024Z_1aa632cf"
+$w = "runs/recent_hard/20261219T222200Z_1319a2ef/paired_shuffled/20261220T011257Z_323f9331"
+python refine_hard.py --run $r --epochs 24 --peak 0.06 --invariance --neighborhood 0.15
+$x = "$r/neighborhood/<训练打印的编号>"
+python frozen_hard.py --trial $x --output "$x/independent"
+$runs = (Get-Content "$w/competition_31.json" -Raw | ConvertFrom-Json).runs
+$extra = @($runs.PSObject.Properties | Select-Object -Skip 3 -ExpandProperty Value) + @($x)
+python compare_recent.py --primary $runs.A --other $runs.B --fresh $runs.C --extra @extra --output $x --include-hard
+python trace_neighbors.py --archive $u --checkpoints $x $runs.B --output "$x/layer_audit"
+python cross_split_misses.py --combined "$x/official_hard_32.csv" --context "$r/support_swap" --replay "runs/mistake_replay/20261220T010640Z_76d5e20f" --album
+```
+
 ## V/W：是因为相似的训练图片练得不够吗？
 
 用[同类配对](./paired_replay.py)做了一组对照，**没有把 386 张官方测试图或其标签用于配对**。在原 45,000 张训练图里，每类按三次折外错判数降序，再按末轮真类分差升序取 620 张主图，覆盖全部 3,137 张训练难例。每轮额外给每张主图混入一张同类图（像素占比 15%–40%），再做几何变换。所有原图保留，难例原始倍率 1.35，归一化后每类原图权重和 4,500，另有 620 张次视图。两组都从零训练 37 轮 1,850 步，用最后一轮，结构均为原 4,846,648 参数的 96-small。
@@ -880,4 +904,39 @@ python mistake_pool.py
 $r = "runs/mistake_replay/<本轮编号>"
 python finetune_mistakes.py --run $r
 python score_mistakes.py --run $r
+```
+
+### 五轮更新错题池：固定开发集选模，最后一次 Top-1 验收
+
+**结论：未达标，不替换 94/386 起点。** [历史重放](./runs/iterative_replay/audit94/history.csv)核对所有原首选，真类排第一、二、三分别 94、192、49 张。相对当时的均衡微调改对 27、改错 17，猫狗互判占新增错误 7 张。训练折外错图中猫→狗 324、狗→猫 286、鸟→飞机 121，后续只按训练折外竞争类计算损失。
+
+**划分和刷新。** 保留 45,000 训练、2,500 验证。固定四份同划分的旧模型预测（control/weighted/style/rare）至少三份错的 [108 张开发难例](./runs/iterative_replay/20261220T013043Z_c2c96ef6/panel.json)，其中猫狗鸟 78 张。它们是验证集子集，不是验收图。原折文件没有模型参数，故用相同折号重新训练三套外折模型（各 30,000 张、18 轮），另训练三个内折模型（各 15,000 张、12 轮）。外折留出 A 时，用只见过 B 的模型给 C 找错题、反之亦然，固定这份内部清单供该外折后续更新。第一轮主模型用旧 2,865 错题；重建本身改对 708、改错 679，得到 2,836 张，单独记录，不算入回炉收益。每轮外折模型各自微调后只预测自己没见过的 15,000 张，拼回 45,000 张作为下一轮主池。训练拟合记录 fit.csv 不用于重挖；oof.csv 以相同外折模型更新前后对比，首轮另有 from_original.csv 相对旧清单。
+
+**配对。** 每轮主模型从上一轮回炉权重继续，同时从同一父权重跑当轮普通均衡对照。另从最初 94 张的起点贯穿整条均衡路径。每臂每轮 90 步、每批十类各 40 张，每图每轮最多抽 8 次，同批不重复。双视角时每次抽取应用两种增强，两组相同。全网络 Nesterov SGD，学习率 0.02 → 0.0004。推理沿用原六视图，单模型只取一个最高分类别，不使用候选重排或入组信息。
+
+| 轮次 | 回炉改动 | 折外改对 / 新错 | 更新后错题 | 开发难例：均衡 → 回炉 | 回炉整体验证 | 最低召回（狗） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 起点 | 上轮 25% 模型 | — | 2,836（重建） | 18/108 | 94.64% | 84.8% |
+| 1 | 错题 15% | 286 / 253 | 2,803 | 16 → 17 | 94.52% | 84.8% |
+| 2 | 15% + 折外竞争类分差损失 0.35 | 295 / 257 | 2,765 | 14 → 19 | 94.40% | 83.2% |
+| 3 | 保留分差项，加第二个未遮挡视角 | 237 / 220 | 2,748 | 15 → 17 | 94.52% | 84.0% |
+| 4 | 双视角，去分差项；每批鸟 10、猫狗各 11、其他各 4 张错图 | 246 / 207 | 2,709 | 13 → 13 | 94.48% | 84.0% |
+| 5 | 单视角，恢复分差项，20% 错图 | 276 / 312 | 2,745 | 15 → 16 | 94.52% | 83.6% |
+
+[第二轮](./runs/iterative_replay/20261220T013043Z_c2c96ef6/round2/validation.csv)与相同抽样、无分差项相比，开发难例 17 → 19，多对的是蛙 #21979、鸟 #31171。第三轮双视角对单视角为 17 → 17；第四轮重点配额对均分为 17 → 13；第五轮 20% 对 15% 为 13 → 16，但最低召回 85.2% → 83.6%。训练图从仅错 25 张到最后仅错 1 张，不等于折外泛化。每个 round 目录保留逐图验证、拟合、折外变化和按类统计。
+
+[选择记录](./runs/iterative_replay/20261220T013043Z_c2c96ef6/selection.json)只比较五个主回炉分支，依开发难例正确数、最低召回、整体验证排序，锁定第二轮及其两个对照。最后一次[验收](./runs/iterative_replay/20261220T013043Z_c2c96ef6/acceptance.json)使用原名单哈希、单模型 Top-1。第二轮 **87/386**，距 367 差 280。对旧 94 张改对 12、新错 19；同父均衡 83/386，全程均衡 84/386。对同父对照在难例改对 20、新错 16（双侧精确 p=0.618），其余 9,460 张改对 34、新错 56。验收图此前已做过诊断，不是全新测试集。详见[逐图结果](./runs/iterative_replay/20261220T013043Z_c2c96ef6/acceptance.csv)。
+
+复现需上一轮权重和折文件、四份固定验证预测及本机原审计。使用新运行目录：
+
+```powershell
+python refresh_folds.py
+$r = "runs/iterative_replay/<新编号>"
+python iterative_replay.py --run $r --round 1 --quota 6
+python iterative_replay.py --run $r --round 2 --quota 6 --penalty 0.35
+python iterative_replay.py --run $r --round 3 --quota 6 --penalty 0.35 --views 2
+python iterative_replay.py --run $r --round 4 --quota 6 --focus --views 2
+python iterative_replay.py --run $r --round 5 --quota 8 --penalty 0.35
+python iterative_replay.py --run $r --select
+python replay_acceptance.py --run $r
 ```

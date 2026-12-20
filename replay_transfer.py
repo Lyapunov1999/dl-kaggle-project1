@@ -92,7 +92,7 @@ def layer_table(record, names):
             f'<th>分类前</th></tr></thead><tbody>{"".join(parts)}</tbody></table>')
 
 
-def show_album(path, source, cases, models, trace=None, names=None):
+def show_album(path, source, cases, models, trace=None, names=None, latest=None):
     # Reuse the embedded thumbnails from the frozen gallery, never a live web resource.
     raw = (source / "review.html").read_text(encoding="utf-8").split("const groups=", 1)[1]
     group = json.JSONDecoder().raw_decode(raw)[0][0]
@@ -104,7 +104,7 @@ def show_album(path, source, cases, models, trace=None, names=None):
                 f'<figcaption><b>{title}</b><br>{body}</figcaption></figure>')
 
     def priority(r):
-        changed = any(r[k] == r["truth"] for k in models)
+        changed = bool(latest[r["id"]]["correct"]) if latest else any(r[k] == r["truth"] for k in models)
         return (not changed, -r["votes"], r["id"])
 
     for row in sorted(cases, key=priority):
@@ -113,6 +113,11 @@ def show_album(path, source, cases, models, trace=None, names=None):
         if pic["label"] != t:
             raise ValueError("Thumbnail mismatch")
         answers = " · ".join(f'{key} {NAMES[row[key]]}{" ✓" if row[key] == t else " ×"}' for key in models)
+        if latest:
+            result = latest[i]
+            winners = "、".join(result["correct"])
+            headline = f'答对：{winners}' if winners else f'{len(result["predictions"])} 份预测均错'
+            answers += f'<br><b>{headline}</b>'
         shots = tile(pic["png"], f"测试 #{i} · {NAMES[t]}",
                      f'原 33 票最高：{NAMES[row["mode"]]} {row["votes"]} 票<br>{answers}')
         for support in row["support"]:
@@ -126,6 +131,9 @@ def show_album(path, source, cases, models, trace=None, names=None):
         cards.append(f'<article id="case-{i}"><h2>#{i}　原对照：前 20 张有 {row["true_in_20"]} 张同类'
                      f'，首张同类排第 {row["first_rank"]}</h2><section>{shots}</section>{extra}</article>')
     note = "V 相似配对，W 同类打乱配对。V、W 的次数只计作为主图，不计作为配图。" if "V" in models else ""
+    if latest:
+        n = sum(not latest[r["id"]]["correct"] for r in cases)
+        note += f' X 为两层近邻训练，replay_balanced 为另一划分的均衡续训。新增权重合计纠正了 {len(cases)-n} 张，仍有 {n} 张全错。'
     page = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>从训练近邻到未见错题</title>
 <style>body{{background:#f0f4f5;color:#203d47;font:16px/1.6 system-ui;margin:25px auto;padding:0 4%;max-width:1060px}}
