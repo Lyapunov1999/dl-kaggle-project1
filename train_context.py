@@ -43,7 +43,19 @@ def fit(run, arm, training, dev, split, weights, seed):
     opt = hyp["opt"]
     if y[draw].bincount().tolist() != [5120] * 10:
         raise ValueError("Unexpected training draw")
-    write_json(folder / "sampling.json", {"extra_ids": torch.tensor(split["train_ids"])[extra].tolist()})
+    replay_views = None
+    ids = torch.tensor(split["train_ids"])
+    if arm == "rare":
+        from rare_context import load_deciles, make_replay
+        bins = load_deciles(run, split["train_ids"], y)
+        draws, replay_views = make_replay(y, bins, int(opt["train_epochs"]))
+        if not (y[draws] == y[extra]).all():
+            raise ValueError("Replay label changed")
+        sampling = dict(epoch_extra_ids=ids[draws].tolist(), border_sha256=sha256(run / "weights.csv"),
+                        per_class=620, atypical_per_class=310, donor_seed_base=9150, view_seed_base=19310)
+    else:
+        sampling = {"extra_ids": ids[extra].tolist()}
+    write_json(folder / "sampling.json", sampling)
     cfg = dict(variant="96-small", seed=seed, parameters=4846648, widths=SMALL_WIDTHS,
                mean=mean, std=std, opt=opt, aug=hyp["aug"], altflip=True, tta=2, lr_peak=.1,
                steps=int(opt["train_epochs"]) * (len(draw) // opt["batch_size"]),
@@ -60,7 +72,8 @@ def fit(run, arm, training, dev, split, weights, seed):
         cfg["style"] = dict(strength=.7, seed=913, donor_ids=torch.tensor(split["train_ids"])[donors].tolist())
     write_json(folder / "config.json", cfg)
     print(arm, "starting", cfg["steps"], flush=True)
-    model, logits = train_one((images, y[draw]), dev, cfg, folder / "metrics.csv", weights=weights[draw])
+    model, logits = train_one((images, y[draw]), dev, cfg, folder / "metrics.csv",
+                              weights=weights[draw], replay_views=replay_views)
     torch.save({"model": model.state_dict(), "config": cfg}, folder / "final.pt")
     torch.save(logits[-1], folder / "validation.pt")
 
@@ -68,9 +81,13 @@ def fit(run, arm, training, dev, split, weights, seed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, help="Existing experiment directory with a control")
-    parser.add_argument("--style", action="store_true", help="Restyle only the extra views instead of weighting")
+    arms = parser.add_mutually_exclusive_group()
+    arms.add_argument("--style", action="store_true", help="Restyle only the extra views instead of weighting")
+    arms.add_argument("--rare", action="store_true", help="Refresh atypical views every epoch on a weighted run")
     parser.add_argument("--seed", type=int, default=2026, help="Seed for both arms when creating a new run")
     args = parser.parse_args()
+    if args.rare and not args.run:
+        parser.error("--rare requires --run with previously computed training deciles")
     torch.set_num_threads(8)
     torch.backends.cudnn.benchmark_limit = 3
     run = args.run or make_run_dir(Path("runs/context"))
@@ -85,8 +102,8 @@ def main():
     control = read_json(run / "control/96-small/config.json")
     if control["split_sha256"] != sha256(run / "split.json"):
         raise ValueError("Split changed since control training")
-    if args.style:
-        fit(run, "style", training, dev, split, torch.ones(len(training[1])), control["seed"])
+    if args.style or args.rare:
+        fit(run, "rare" if args.rare else "style", training, dev, split, torch.ones(len(training[1])), control["seed"])
         return
     weights = training_weights(run, training, split)
     fit(run, "weighted", training, dev, split, weights, control["seed"])

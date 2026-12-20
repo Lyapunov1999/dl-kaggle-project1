@@ -1,0 +1,21 @@
+{
+  "path": "C:\\Users\\peter\\Documents\\code\\dl-kaggle-project1\\submission_rare_context.csv",
+  "sha256": "0a702da94fc4c5c2a2d37349959db26f7794b4bbcb1c73c8e702892ec4cc45c0",
+  "prediction_count": 2000,
+  "checkpoint_sha256": "8961ca5f1be626311520b7539a42a0e188ea99bb5600fb4dd5fe6fd56ba8c2e1",
+  "split_sha256": "08ae1da75c55356d4165784252094d32b3c0eebffb3cbe532afb947a9ebef966",
+  "template_sha256": "cebfb63a66add8fcd0d6479f246c9ced4613b0fd19536d472e342e7f6954944e",
+  "class_names": [
+    "airplane",
+    "automobile",
+    "bird",
+    "cat",
+    "deer",
+    "dog",
+    "frog",
+    "horse",
+    "ship",
+    "truck"
+  ],
+  "tta": 2
+}

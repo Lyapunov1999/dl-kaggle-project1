@@ -1,5 +1,34 @@
 # CIFAR-10 训练实验
 
+## S/T：训练时抵消折外偏差与扩大参数合并
+
+S 在 B 的 24 轮同种子配方中做一项改变：将一半分类交叉熵换成“学生 logits 加 0.8 倍折外先验”后的交叉熵。先验为训练图三次折外 logits 均值，逐图减去最大值并截断至 [−4, 0]。旧模型越偏向某个错误类别，学生就越需要克服它；推理时完全移除先验。思路借鉴 [Clark 等的偏差专家](https://arxiv.org/abs/1909.03683)，本项目的折外预测也包含有效的类别信息，不能假定全是偏差。
+
+[S 在第 21 轮锁定](./runs/recent_hard/20261219T222200Z_1319a2ef/debias/20261220T003629Z_73472712/training_scores.json)。[开发诊断](./runs/recent_hard/20261219T222200Z_1319a2ef/debias/20261220T003629Z_73472712/rival_probe.json)显示在 116 张至少两位验证参照模型错到同一类的图片上，B → S 选中该错误类别 79 → 71 张，但答对数只从 31 增至 34。其余错误换成了不同的类别。固定独立难例里，S 纠正了 M 的 31 个错误，同时新增 31 个，#8584（狗）与 #6649（鹿）首次被纠正。
+
+T 在 M 的合并流程下，使用 15 个来自同一父权重的候选（A、B、D–K、N、P–S），排除重复轨迹、重新初始化的模型和已合并的 M。[四选一](./runs/recent_hard/20261219T222200Z_1319a2ef/merge/20261220T004034Z_ce51c36f/selection.json)只用训练门槛和整簇验证，在 15 份权重的平均增量上乘以 1.3984 后重估 BN。下表均在训练 45,000 张与训练难例 3,137 张上全对。
+
+| 方案 | 整簇验证 | 随机留出 | 官方去重总体 | 386 张独立难例 |
+| --- | ---: | ---: | ---: | ---: |
+| M | 95.12% | 96.16% | 95.62% | 106 |
+| [S](./runs/recent_hard/20261219T222200Z_1319a2ef/debias/20261220T003629Z_73472712/independent/summary.json) | 94.80% | 95.72% | 95.20% | 106 |
+| [T](./runs/recent_hard/20261219T222200Z_1319a2ef/merge/20261220T004034Z_ce51c36f/independent/summary.json) | 95.08% | 96.16% | 95.62% | 102 |
+
+[28 份预测](./runs/recent_hard/20261219T222200Z_1319a2ef/merge/20261220T004034Z_ce51c36f/official_hard_28.csv)仍共同错 106 张，其中 69 张一致错判。保留 M 为主要候选；模型间差异不能视为私榜收益。
+
+```powershell
+$r = "runs/recent_hard/20261219T222200Z_1319a2ef"
+python refine_hard.py --run $r --epochs 24 --peak 0.06 --invariance --debias 0.8
+$s = "$r/debias/<训练输出编号>"
+python frozen_hard.py --trial $s --output "$s/independent"
+$paths = (Get-Content "runs/recent_hard/20261219T222200Z_1319a2ef/rotation/20261220T003002Z_35178f8d/competition_26.json" -Raw | ConvertFrom-Json).runs
+$members = foreach ($key in 'ABDEFGHIJKNPQR'.ToCharArray()) { $paths.PSObject.Properties[[string]$key].Value }
+$members += $s
+python merge_airbench.py --run $r --panel "$r/dual_selection/20261219T234609Z_95aad4cf/panel.json" --members @members
+$t = "$r/merge/<合并输出编号>"
+python frozen_hard.py --trial $t --output "$t/independent"
+```
+
 ## R：训练时识别方向
 
 参照 [Sun 等的联合旋转任务](https://proceedings.mlr.press/v119/sun20b/sun20b.pdf)的思路，只在训练阶段加入旋转监督，不增加投影层或推理参数，也不在测试时更新模型。B 的每个 batch 取打乱后的前 1/16 原图，生成 0/90/180/270 度四种无插值视图，用第二阶段的 256 个通道分成四组计算方向分数，旋转交叉熵系数 0.08。辅助前向单独使用批统计，不更新推理用的 BN 缓冲区。
@@ -701,3 +730,14 @@ python score_context.py --run $r --audit
 python score_context.py --run $r --audit --style
 python context_gallery.py --run $r
 ```
+
+### 每轮更新稀缺场景视图
+
+在上述相同划分和 37 轮预算下，[动态回放](./rare_context.py)保留 45,000 张基础训练图，另在每类边缘典型度最低两成和其余八成各无放回抽 310 张，每轮重新抽样。6,200 个额外视图采用随机取景、缩放、镜像、±8° 旋转及训练图之间的部分色彩统计量迁移，替代额外副本原有的平移和遮挡。原标签不变，不另外放大损失。使用上面的加权实验生成的训练折外分档，不读取竞赛标签。复现时用新运行目录和未占用的输出名：
+
+```powershell
+python train_context.py --run $r --rare
+python score_context.py --run $r --rare --audit --submission submission_rare_context.csv
+```
+
+[本次对照](./runs/context/20261219T231745Z_004a7abe/rare/scores.json)：整簇验证 94.60% → 95.04%，随机留出 96.00% → 96.28%，去重官方总体 95.64% → 95.67%，其中固定难例 83 → 95/386（改对 49、改错 37）。按边缘筛出的竞赛相似留出图则从 481 降至 480/500。单种子结果不能保证私榜提高。[新提交文件](./submission_rare_context.csv)来自单个末轮 96-small 权重，与本次等权对照有 141 行不同。

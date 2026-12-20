@@ -50,12 +50,25 @@ def compare(y, bins, pred, candidate, hard=None, similar=None):
     return paired
 
 
-def verify_configs(run, configs):
+def verify_configs(run, configs, labels):
     common = []
+    ignored = {"arm", "weight_sha256", "sklearn", "style"}
+    if "rare" in configs:
+        from rare_context import load_deciles, schedule
+
+        ids = read_json(run / "split.json")["train_ids"]
+        bins = load_deciles(run, ids, labels)
+        plan = read_json(run / "rare/96-small/sampling.json")
+        draws = schedule(labels, bins, int(configs["rare"]["opt"]["train_epochs"]))
+        if (plan["border_sha256"] != sha256(run / "weights.csv")
+                or plan["epoch_extra_ids"] != torch.tensor(ids)[draws].tolist()):
+            raise ValueError("Unexpected rare-scene schedule")
+        # The rare arm has a fresh, independently checked draw for every epoch.
+        ignored.add("sampling_sha256")
     for arm, cfg in configs.items():
         if cfg["arm"] != arm or cfg["sampling_sha256"] != sha256(run / arm / "96-small/sampling.json"):
             raise ValueError("Wrong model or training draw")
-        common.append({k: v for k, v in cfg.items() if k not in ("arm", "weight_sha256", "sklearn", "style")})
+        common.append({k: v for k, v in cfg.items() if k not in ignored})
     if common[0] != common[1] or ("weighted" in configs and
                                   configs["weighted"]["weight_sha256"] != sha256(run / "weights.csv")):
         raise ValueError("Mismatched training settings or weighting file")
@@ -69,16 +82,16 @@ def verify_configs(run, configs):
 
 
 @torch.inference_mode()
-def score(run, audit, candidate):
+def score(run, audit, candidate, submission=None):
     torch.set_num_threads(8)
     torch.backends.cudnn.benchmark_limit = 3
     train, val, held, old = load_data(cache_path="outputs/accuracy_pixels.pt")
     split = read_json(run / "split.json")
     digest = sha256(run / "split.json")
     training, dev = replay(train, val, split, old)
-    output = run / "style" if candidate == "style" else run
+    output = run if candidate == "weighted" else run / candidate
     configs = {arm: read_json(run / arm / "96-small/config.json") for arm in ("control", candidate)}
-    verify_configs(run, configs)
+    verify_configs(run, configs, training[1])
     template = Path("sample_submission.csv")
     columns, rows = read_template(template)
     images = TestImages("test_images", transform=cifar_pixels)
@@ -114,13 +127,19 @@ def score(run, audit, candidate):
                     raise ValueError("Reloaded predictions differ from validation log")
             predictions[name][arm] = pred
         competition[arm] = predict_logits(model, comp, cfg).argmax(1)
-        path = folder / "submission.csv"
+        if arm == "control" and (folder / "submission.csv").exists():
+            path = folder / "submission.csv"
+            if not torch.equal(read_predictions(path, rows), competition[arm]):
+                raise ValueError("Stored control submission differs from checkpoint")
+            summary["submissions"][arm] = read_json(folder / "submission.csv.metadata.json")
+            continue
+        path = submission if submission and arm == candidate else folder / "submission.csv"
         info = export_submission(path, columns, rows, [key for key, _ in rows], competition[arm])
         if not torch.equal(read_predictions(path, rows), competition[arm]):
             raise ValueError("Submission round-trip failed")
         info.update(checkpoint_sha256=sha256(folder / "96-small/final.pt"), split_sha256=digest,
                     template_sha256=sha256(template), class_names=list(CLASS_NAMES), tta=2)
-        write_json(folder / "submission.csv.metadata.json", info)
+        write_json(path.with_suffix(".csv.metadata.json"), info)
         summary["submissions"][arm] = info
     summary["competition_changed"] = int((competition["control"] != competition[candidate]).sum())
     for name, (x, y, ids) in datasets.items():
@@ -142,8 +161,14 @@ def score(run, audit, candidate):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, required=True)
-    parser.add_argument("--style", action="store_true", help="Compare replay color transfer against the control")
+    arms = parser.add_mutually_exclusive_group()
+    arms.add_argument("--style", action="store_true", help="Compare replay color transfer against the control")
+    arms.add_argument("--rare", action="store_true", help="Score dynamic rare-scene replay")
+    parser.add_argument("--submission", type=Path, help="New CSV path for candidate predictions")
     parser.add_argument("--audit", type=Path, nargs="?", const=DEFAULT_AUDIT,
                         help="Also evaluate the historical hard groups and deduplicated official test data")
     args = parser.parse_args()
-    score(args.run, args.audit, "style" if args.style else "weighted")
+    if args.submission and (args.submission.suffix != ".csv" or args.submission.exists()
+                            or args.submission.with_suffix(".csv.metadata.json").exists()):
+        parser.error("Choose an unused .csv path")
+    score(args.run, args.audit, "rare" if args.rare else "style" if args.style else "weighted", args.submission)

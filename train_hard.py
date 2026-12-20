@@ -54,7 +54,7 @@ def balance_weights(raw, labels, draw):
     return raw * (counts / totals)[labels]
 
 
-def train_one(pair, dev, cfg, output, *, weights=None):
+def train_one(pair, dev, cfg, output, *, weights=None, replay_views=None):
     from train_airbench import CourseLoader, build_net, utils
 
     torch.manual_seed(cfg["seed"])
@@ -101,7 +101,11 @@ def train_one(pair, dev, cfg, output, *, weights=None):
             model.train()
             model[0].bias.requires_grad_(epoch <= opt["whiten_bias_epochs"])
             totals = torch.zeros(2, device="cuda")
+            views = replay_views(loader, epoch) if replay_views is not None else None
             for images, index in loader:
+                if views is not None:
+                    slot = index - (len(y) - len(views))
+                    images = torch.where((slot >= 0)[:, None, None, None], views[slot.clamp_min(0)], images)
                 target = labels[index]
                 optimizer.zero_grad(set_to_none=True)
                 scores = model(images)
