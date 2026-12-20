@@ -182,7 +182,8 @@ def animal_loss(logits, targets):
     return within_group.mean()
 
 
-def train_epoch(model, pair, optimizer, scheduler, scaler, lookahead, epoch, args, *, initial_flips=None):
+def train_epoch(model, pair, optimizer, scheduler, scaler, lookahead, epoch, args, *,
+                initial_flips=None, before_cutout=None):
     images, targets = pair
     model.train()
     model.whitening.bias.requires_grad_(epoch <= 3)
@@ -197,7 +198,7 @@ def train_epoch(model, pair, optimizer, scheduler, scaler, lookahead, epoch, arg
         flips = ~flips
     for batch_index, index in enumerate(indices.split(args.batch_size), 1):
         labels = targets[index]
-        batch = augment_batch(images[index], cutout=args.cutout,
+        batch = augment_batch(images[index], cutout=args.cutout, before_cutout=before_cutout,
                               flip_mask=None if flips is None else flips[index])
         optimizer.zero_grad(set_to_none=True)
         with inference_context(images.device):

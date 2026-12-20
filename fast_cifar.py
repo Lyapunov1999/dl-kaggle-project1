@@ -147,7 +147,7 @@ class Lookahead:
                 value.copy_(average)
 
 
-def augment_batch(inputs, cutout=12, translate=4, *, flip_mask=None):
+def augment_batch(inputs, cutout=12, translate=4, *, flip_mask=None, before_cutout=None):
     """Flip, reflect-pad/crop and mask each normalized training image independently."""
     size = inputs.size(-1)
     device, count = inputs.device, len(inputs)
@@ -161,6 +161,8 @@ def augment_batch(inputs, cutout=12, translate=4, *, flip_mask=None):
     cols = torch.where(flipped, size - 1 - axis, axis) + offsets[:, 1, None, None]
     padded = F.pad(inputs, (translate,) * 4, mode="reflect")
     cropped = padded.permute(0, 2, 3, 1)[sample, rows, cols]
+    if before_cutout is not None:
+        cropped = before_cutout(cropped.permute(0, 3, 1, 2)).permute(0, 2, 3, 1)
     if cutout:
         corners = torch.randint(0, size - cutout + 1, (count, 2), device=device)
         mask_y = axis[None] - corners[:, :1]
