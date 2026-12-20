@@ -1,0 +1,638 @@
+% Standalone source. Compile twice with pdfLaTeX (no shell escape or external assets).
+% The three 32 x 32 RGB samples are stored losslessly as hex strings below.
+\documentclass[11pt,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,booktabs,xcolor}
+\usepackage[letterpaper,hmargin=.94in,top=.91in,bottom=.90in,headheight=15pt,headsep=16pt,footskip=28pt]{geometry}
+\definecolor{ink}{HTML}{192E41}
+\definecolor{accent}{HTML}{006B69}
+\definecolor{slate}{HTML}{455B70}
+\definecolor{grid}{HTML}{C8D4DC}
+\usepackage[colorlinks=true,urlcolor=accent,citecolor=accent,linkcolor=accent,
+ pdftitle={Learning from Persistent Errors in CIFAR-10 Classification},
+ pdfsubject={Deep Learning Project 1 | Fall 2026}]{hyperref}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.4pt}
+\setlength{\emergencystretch}{1em}
+\renewcommand{\arraystretch}{1.18}
+\raggedbottom
+\makeatletter
+\def\ps@paper{\def\@oddhead{\small\sffamily\color{slate}Deep Learning Project 1\hfill
+  \textcolor{accent}{\textbf{CIFAR-10}}\quad / \quad Fall 2026}%
+ \def\@oddfoot{\small\sffamily\color{slate}Course Project Report\hfill\textbf{\thepage}}%
+ \let\@evenhead\@oddhead\let\@evenfoot\@oddfoot}
+\def\ps@first{\ps@paper\def\@oddhead{}}
+\renewcommand\section{\@startsection{section}{1}{0pt}{-8pt}{3pt}{\Large\sffamily\bfseries\color{ink}}}
+\renewcommand\subsection{\@startsection{subsection}{2}{0pt}{-7pt}{2pt}{\large\sffamily\bfseries\color{accent}}}
+\makeatother
+\pagestyle{paper}
+\newcommand{\lead}[1]{\textbf{\textcolor{ink}{#1}}\enspace}
+\newcommand{\capline}[3]{\par\begingroup\small\raggedright
+  \textcolor{accent}{\sffamily\bfseries #1 #2.}\enspace #3\par\endgroup}
+\newcommand{\fig}[1]{\refstepcounter{figure}\capline{Figure}{\thefigure}{#1}}
+\newcommand{\tabcap}[1]{\refstepcounter{table}\capline{Table}{\thetable}{#1}}
+\newcommand{\phase}[2]{\begin{minipage}[c]{.213\linewidth}\centering
+  \sffamily\small\bfseries\color{accent}#1\par\vspace{1pt}\normalfont\small\color{ink}#2\end{minipage}}
+\newcommand{\arr}{\hfill\textcolor{slate}{$\longrightarrow$}\hfill}
+% PDF inline images: explicit pixel coordinates, no synthesis or interpolation.
+\newcommand{\sample}[1]{\leavevmode\hbox to 58bp{\vrule width0pt height58bp%
+  \pdfliteral{q 58 0 0 58 0 0 cm BI /W 32 /H 32 /CS /RGB /BPC 8 /F /AHx ID #1> EI Q}\hss}}
+\newcommand{\casepic}[4]{\begin{minipage}[c]{.31\linewidth}\centering
+  \sample{#1}\\[4pt]\small\sffamily\textbf{#2}\\#3\\\textcolor{slate}{#4}\end{minipage}}
+% Cat, unmodified 32 x 32 RGB
+\def\CatPixels{%
+B3B1B4BEBCBFC3C1C4C2C0C3C1BFC1BCBABBC5C3C4CECCCDCCCACBC9C7C8CFCECED0D0D0CFCFD1D5D5D9CDCCD2CBC9CECAC8CBCECCCFD6D4D8D7D5D8D5D3D6D1D1D1CECECED0D0D0D2D2D2D6D6D6D4D4D4D5D5D5CBCBCCC0C0C2BDBCC1C2C1C7
+C4C2C5C7C5C8C9C7CAC9C7CAC9C7CAC8C6C6CFCCCDD5D3D4D4D2D3D1CFD0D2D2D2D5D5D5D5D5D7DBDADED7D6DBD4D3D7D7D5D8D9D7DADFDDDFDEDCDFDDDBDDD9D9D9D4D4D4D7D7D7DCDCDCDDDDDDD7D7D7D8D8D8D8D8D9D2D2D5D2D1D6D5D4DA
+C5C3C6C6C4C7CAC8CBCFCDD0D0CED0CDCBCCD1CFD0D6D4D5D9D7D8D9D8D9D7D7D7D8D8D8D8D8D9DADADDD9D8DEDBD9DDE0DEDFE0DEE0E1DFE1E0DEDFDFDDDEDCDCDCD9D9D9DBDBDBDEDEDEDFDFDFDCDCDCDADADAD8D9DAD9D9DCD9D8DDDBDAE0
+C7C5C8C7C5C8CFCDD0D4D2D5D2D0D2D3D1D1D6D4D5D8D6D7D9D7D8DDDBDCDFDFDFE1E1E1E2E2E3DDDCE0DBDADFDDDBDEE2E1E1E3E2E2E3E1E1E2E0E0E3E1E1E1E1E1DDDDDDDFDFDFE2E2E2E4E4E4E4E4E4E1E1E1DDDDDEDDDCDFDCDBE0DCDBE1
+CBC9CCCECCCFD4D2D5D7D5D8D5D3D5D6D4D5D8D6D7D9D7D8D8D6D7DBDADAE1E0E1E3E3E3E4E4E5DFDEE2DDDCE1DBD9DCE0DEDDE1DFDEDFDEDCE1E0DEE5E4E2E2E2E1E0E0E0E3E3E2E5E5E5E7E7E7E6E6E6E6E6E6E4E4E5E4E3E6E2E1E6DDDDE2
+D2D0D3D4D2D5D8D6D9D8D6D9D7D5D7D8D6D7DAD8D9DFDCDDDFDDDDDEDDDEE0DFDFE2E2E2E4E4E5E2E1E5E1E0E5DFDEE0E1E0DDDFDFDCE0DFDCE2E1DEE5E4E2E3E3E3E3E3E3E6E6E6E7E7E7E6E6E6E7E6E6E8E8E8E8E8E9E8E8EBE6E5EAE0E0E5
+D2CED0D0CBCDD8D5D6D9D6D9D8D7D8DCDBD8D3CDCBC9C1C0E2DDDDE4E4E6E0E2DFE0E1DDE2E3E0E6E6E5E4E3E3E3E2E1E4E6E0E2E6E0E2E6E0E3E5E0E6E6E3E4E4E4E3E3E6E6E6E9E8E7EAE9E6E8E8E7E6E8E8E7E8E8E9E9E9EBE7E7EAE5E5E9
+CEC9CACDC7C8D8D3D5DBD8DBD9D9D8DFDDD7A39993766863D4CBCBE7E7E9E2E3E0E0E1DCE0E0DDE7E4E2E3E0DFE6E4E2E7E9E5E2E7E2E3E8E3E5E5E2E6E2E0E5E4E0E5E7E6E5E8E9E8E9EAECE9E8EBE9E6E9E9E7EAEAE9EAEAEBE9E8EBE7E7EB
+CBC6C7D0CBCCD8D4D5DAD6D8D9D6D4B4AFA85B4E475F4F49D0C5C3E6E3E3E2E0E0E5E2E2E6E1E2E3DCDDE7DEE0EDE5E7EAE6E5E2E1DEE2DFDCCCC4C3C1B6B3DBD6C9E7E8DDE6EAE4E8ECE8ECECE8ECECE8EBEBE9EBEBEAEAEAEAE7E7E9E8E8EC
+CFCBCDD9D7DAD8D4D6D9D3D4D8D1CD746C6335261F84736CDBCDC8E1D9D4E4DCD9E5DDDAE4DAD6E2D7D3E4D6D3E7D9D4E3D8D1E1D7CFD4C9C07F6E67806C63BDB19FE4DFD0E8EAE3E6ECE8E9EDEAEBEDE9EBEBE8EAEAE9E9E9EAE6E6E8E4E4E7
+CECBCFDAD9DED9D7DAE0D7D6BFB4AD4B3E353E2D269D8B83D6C7BECFC3B7DCD0C2D8CBBCCDBFAED0C1AFD0BFACCEBAA4C1AD96CBBAA2CDBCA5897460674F3CA49280E3D8CDEAE7E4E7E8EBE8EAEDE8E9E8E9E9E6E7E7E7E7E7E7E4E4E6E1E0E4
+D1CFD3D5D7DDD8D6DADFD5D399897F3A281D624F469A877EA29083AC9B8ABFAE99BFAE95C4B297C7B396C8B394BFA482B0936FBAA281C6B194AD987F725A4499826FDFCEC2EAE0DCEAE3E6E8E3E6E7E6E4E8E8E6E8E8E7E7E7E7E5E5E7E5E4E8
+C9C8CDCBCED5D7D4D9D6C9C68F7C714832265F4A406C574D786353806B56A18B76AD9680AF987DB2997CBBA181B69470AD8863B19373A7917884715F5E4838927861CAB5A1DDCEC1CABEB5C9BCB4EAE6E0EAEAE8E9E9E8E7E7E8E5E5E8E4E3E7
+C3C3C8C3C6CED3D0D4C7B9B5846F6350392D4631284A372D665242745E4A8C7464987F6E927661967860A4866BA37C5DA97F5F85684F5E4A385A473B604A3C9B7F62B69D80BCA8918A7663917C6AD8CFC5E8E7E5E7E7E6E3E3E4E1E2E3DEDDE0
+BBBCC0BBBDC4C5C0C4B2A19E765F554D372B402E2547362E59463B6B56487C65587D62537C5C47805D468B68518C65498D6A4E4E39283B2C21493629674C388E6E519F806492765E6C4F3B795C499A897FDAD4D2E5E4E4DDDFE0DBDDDBDCDCDB
+B0B1B5AEB0B6B3ADAF9A88846E574B533D314D3A315241395C483E654E416F56487052406F4C35764F37815B4378543A61452F302216362E2751423761483473523A795A4260442F5C412F6E5444614E43C1B6B1E0DDDCDBDCDCD8DAD8DDDEDD
+AEAEB2ACADB3B1AAAB99867F6950444B34284D3930523F38614D42685042684C3B65442F6D472E7B53397952396E4C344D34212E2117463E3960534A705A4A7A5944704F395B3D29755D4A7864544431249F9088D2CCC8D6D6D5D8DADADBDCDD
+A9A8ADADACB1AFA8A7A38F85775F51422C203E2B2242302955413761493C5D402F603E286C462D7952396D48316C4A335539253624174D3F375F4E446B524277533E714B33704E36896F597663503625156D5E54B2ACA7CCCBCBD0D1D3D1D2D5
+A8A5ABAAA8ADA69E9C8B776B6A524437241B2E1F1934262144332C4E3A2F4B31236445336D4B376A49345D3F2D6344305B3E2A3822144231264E3A2F563D2F6A49356E4931704C336347314C392956483B8F867DB9B6B3C7C7C9C8C9CCC4C4C8
+A9A5ABACAAAE998F8C675142432D1F31231D4C413E5E5453564A4746362F433026624B3D674E3F5F46385C473B634C3F644C3F5442395C4E48695B55786961816F63826959785D4B644F427C706AA59F99BBB9B4C3C5C6C5C7CBC2C3C7BFBEC2
+A8A5ABADAAAE857B774C37273621135147448F8889989294978E8E7A6F6B57494358474078655C8C7C74988C879B8E899E908C9E9595A09B9CA3A0A2A7A4A5A8A6A4A8A09AB0A39CAAA09DAEACB2B5B7B9B5BAB9B6BCC0BBBFC5BCBCC1BDBBBF
+A9A6ADAFAAAF9187844334282B1D1247413F949297A2A0A8ADA6AAB5AAA88578767D716FA09692ABA5A2A7A5A3A5A3A3ACA9AAADACAEAEADB0ABABAFACACAFACADAEADACACB9B6B6BDBBBEBBBBC2B4B5BAB4B5B7B2B4B8B3B4BABFC0C6BEBEC3
+A9A7ADAAA4AAA89E9E5C5048261D122C2925848388B0AFB8B4ADB1A79C998277748E8482958F8DA7A5A4AEAFAEAEAFB0AFAFB1AEAEB0B1B1B3AEAEB0AEAEB0AFAEAFB3B3B3B9B9BABABABDBDBCC1BDBABFBCB9BCBBBABEBDBDC2BDBDC4B5B7BE
+AAA7ADA6A0A6ABA2A3756B64251E141E1B156E6D6EB6B4B9B0AAAB8D847F887F7C9E9694A7A2A0AFAEAEB3B4B5B6B7B8B5B5B7B5B5B7B7B7B9B4B4B6B4B4B6B4B4B4BCBCBCBFBFC0C1C0C4C5C4C9C6C3C8C3C1C4C0BFC3C0C0C5BEBFC6B2B4BA
+B1AFB5B2ADB3B0A9AB6B635E1D180F1918116F6D6AB9B5B596918E7F7872A19A97B1ABAAB4B0B0B1B0B1B3B4B6B7B7BAB5B5B7B9B9BBB7B7B9B8B8BABABABCBABABAC0C0C0C2C2C4C4C4C8C4C3C8C4C1C6C4C2C5BEBDC1BCBCC2B8B9C0AEAFB6
+AEABB1B4B0B7B8B3B78B868346443D45453E928F8BADA8A5726D698A8581AEABA8B5B2B2B9B8B9BAB9BCBBBABEB9B9BCB9B9BBBBBBBDB9B9BBBCBCBEBEBEC0BEBEBFC0C0C1C0C0C2C3C2C6C3C2C7C0BDC2BEBCBFBCBABFBABAC0B7B8BFB5B7BE
+ABA8AEABA8AFACA9AEA4A2A1959691999995B3AEAC948C8B78716FA19D9BABABAAAEAEAEB7B7B9C1C0C4C1C0C5BDBDC0BFBFC1BDBDBFBCBCBEBFBFC2C1C1C2C1C1C1C2C2C2C2C2C4C5C4C8C6C5CAC4C1C6BDBABDBAB9BDBDBDC2BCBDC4B7B9BF
+B1AEB3ACAAB1A6A4AAAAA9AAB5B6B4BABABAB2ACAD90868891898BA6A3A4ACADACB3B5B4BEBEC0C6C5C9C4C2C8C1C0C4C2C2C4BFBFC1BEBEC0C1C1C3C2C2C4C4C4C4C5C5C5C4C4C6C7C7CBC5C3C9C0BDC2B9B7BAB7B6BABDBDC2BBBBC2B6B8BF
+B8B6BBB8B6BDB6B4BAB8B8BBC0C0C1BEBDBFB0ABAD9C9497A19C9FAFADB0BCBCBEC0C0C1C5C4C7C6C5C9C5C3C8C5C4C7C3C3C5C0C0C2C0C0C2C4C4C6C4C4C6C7C6C7C6C5C7C1C1C3C5C3C7C3C2C6C1BFC4BBBABEB8B8BCBEBEC3BCBDC3B4B5BC
+BEBDC2BEBDC2C1C0C5BCBBC0BBBABEB6B4B7ABA8ABA09DA0A19FA2B4B2B5C3C2C4BFBEC0C2C0C3C5C3C6C6C4C8C7C6C9C4C4C6C1C1C3C1C1C3C3C3C5C4C4C6C9C7CAC8C6C9C6C4C7C5C4C7C1C0C3BEBDC2BEBFC4BCBDC2BFC0C5BEBFC4B2B2B8
+CAC9CEC4C3C8C7C5CAC3C2C7C0BFC3B7B5B8A8A6A9A5A3A6A7A5A8B9B7BAC2C0C3C0BEC1C2C0C3C9C7CACAC8CBCBCACCC5C5C7C1C1C3C4C4C6C6C6C8C6C6C8CAC8CBC8C6C9CBC9CCCBC9CCC7C5C8C2C1C6C1C2C7BFC0C5BEBFC4B8B9BEB3B3B8
+D2D1D6CCCBD0CFCED3C4C3C8B4B2B6ADABAEADABAEB5B3B6C1BFC2C8C6C9CBC9CCCECCCFCDCBCECCCACDCCC9CDCFCED0C7C7C9C4C4C6CACACCC8C8CACAC9CBCAC9CCC4C2C5C5C3C6C9C7CACBCACCCACACEC7C8CDC5C6CBC0C1C6B4B5BAB1B1B7}
+% Dog, unmodified 32 x 32 RGB
+\def\DogPixels{%
+37373A343735343A35323A3437363C4D413B77624D695A4B47454B535355AEAAA4807C783935332D29296E6152A38661B28D5FB78F5CB79563B8996ABF9D6EC2A375C2A77CC2A981BEA783B89C82A48B768370606C5F535A5147494039403933
+2F3332303231323431363733493B317A624C977E60998976BBBABAAAA6A8B8AFACC3BBB5847C7441393075644DA88B61B28E5CB8915AB9945CB7945EBD9865C09D6CC2A172C5A578CAAA7DD0A979D2AC7ECDAC83C2A680B69D7B9482696C5C47
+2D322E32322E35322E433C36755C3F9D7C54A48662AE9E88E6E5DFC3BCBCC0B2B0CDC0BAC7BCB094897A806D52A3865CAD8B5BB18C55B99257BF985EC39C67C59E6AC9A370C6A16FCCA773D0A86CD2AB71CEAB74CDAD79CDB07ECCB189C1A782
+32332D37312844382C6D5A4B98764AA57F4FA38460CAB9A4D1CCC3BEB6B4CEC0BED6CAC3D0C4B9C8BDADB0A086A48B66A78B61AE8E5DB58F56BC9459C09965C59D69CBA26ECDA46FCDA66FCCAC72CBAD74C8AC74C8AD77C9AE79CFAE7DCFAE7E
+35302843342569513A937456A07946A27D4EAC9072D7C6B6A59E94AAA29EC8BEBBD4CBC6CAC1B9BDB5ABB9AC99A9977CA69275A98F6AAF8C5BB48D58BB9867BF9A68C7A06BCDA36ED0A873C7AB78C5AB78C6AD7AC5AD7ACAB07DD2AD79D3AD79
+3D3028634C3694724EA07648A37D479E7D54CDB4A0C8B7AF978C859F9A92B4B0AAB7B3AEB6B2AFB3AEADB4ABA4B4A899B9AE9DB2A087AC8D65B38F60B69769BB9A6AC29E6CC79F6BCEA672CBAA7ACCAB7CCFAD7DCFAC7BD0AB7AD3AB76D5AD79
+59453A88694C9E7548A67740A07C47A78B67D4BFB0A69692948782A39F979A9A9470706D5E5E606261678D8889ADA5A0BFBAB2BFB2A3B69C7FAD8D68B49A72C0A378C09F70C6A16FCEA773CEA674CFA675CDA271D1A572D3A772D2A976D5AD7B
+8760459A6B42A272429F7543907549AB9775AE9F89A0978C726D685B5B5B43464A34363B32343A3032394E4C4F868280B5B1AFCCC6C3C0B7AFB1A498AD9C87C8B49AC9B18EC6A980CBAC7DCEAB77CCA877C9A374CCA772CEAA6FCEA976D2AB7B
+9366419B693E9A6D43916E48877255A1927B9F9584A39F954F4F4B3134372B2E3534373E33363D32353C3232363D393A666263A9A6A6D6D2D4D4CFCFB6AAA5B0A098D0BCACE0C8B2D5B99CD2B286CBAA80CAA97FCBAB79C8AA6FC8A774CDA978
+966A41996E489270529B826EA7978DA3989078726D6464623A3E3D3033372C2F3633363D31343B35383F333438343233363334423F40949192D6D2D4CBC4C8ACA1A4D5C5C5F0DCD9DBC2B9D4B59AD3B397DEBE9FE0C397C4A872BC9D6DCCAB7C
+94693E8F6C4D9A83738376736E676D5852593A393E33373B333A3C2F333830333A34373E31343B36394033343838383A3535372D2D2F403F41A0A1A3CACBCDD6D3D5E1D8DCD6C8CDC7B3B4CEB2A4D5B8A8DDC1ADD2B896BFA779BBA075D2B58B
+835A335A402B4E423E36323B28253433313F3B3D4733383E353A3E33373C30333A35383F36394036394030323739383D2F2F332B2A2E3433374D4F4F9AA198D2D6CEDAD7D0CDC4BFD3C5C1CEB6ADCDB4ACC9B0A4B19B83B9A481CFB897E5CCAB
+6D492C4634283936393839453435405B5B6567687062636943444936383E33363D2F32392F323933363D393B413A3A3F2D2D332C2C31343439323635565E52B6BAADCAC9BBBCB6A7C7BCADCDBAAEBCA9A1C5B1AABAA899C5B39CE0CDB8D6C1AC
+775948453B372C2D3234383F5254558485859897999391944A484B36373C3F4249383B422A2D342C2F36383B4236383F2E303730333931343A34373C3C40405657538C887FB0A799BAAF9CB5A793C3B4A8C8B8B1BBABA3C1B2A5DCCBC2C9B6AE
+8A72696660614C4F54676B6C9D9E97B5B5ACBCB9B49F9A99463F423433393C3F46373A412C2F36282B322F323831343B35383F3B3E4530333A3638433332413D3A444E4749746963695D4F5E543BB5A998E8DBD4CBBDB9C6B9B3CEBFBED2C1C1
+9A8983968F91959499ACABAEB7B7B1BEBEB7BDBCB9A7A5A746434935313B413D49322E382E2B322E2C313231362E2F34393C423D4049363B4535384433313E383640423E463E393E383136403637938A7DE5DCD2DACFCBBAB1A4C4B9B0D7C9C3
+AB9D989E9694A39FA0B4B3B4B5B6B1B7B8B3BCBCBBABABAF43424836323B3C3640302A323631352C282A302D2F302F342F3136353941383E483236403A39413C3B4341404842424A3A37433B303E6F675CD4CCBFCFC6C0A8A18EB1A797CCC0B3
+A3928EA09590928E88A5A5A0C7C8C3BFBFBBCBCBCBB0B0B25E5D6258545A7E7A7D6E6A6C514D4B3E3B36302E2C35343730303531343B32374033374033323A3B3A424B4A5246454D3B384243384150493B958D7FB6AEA7ADA594BAAF9AC4B9A7
+887670A19188999187B4B4AADCDDD8D8D8D6DEDEDEC8C8C8B2B2B4A09D9EB7B4B1B8B4AFA19E968E8C824D4A4436333531303436373D30343B35384133323A3D3B4349485038373F37343E4A3F45595240898272AAA19AAAA291C7BCA2D4CAB4
+917D72AF9C8DB4A99CD7D7CDE0E1DFDDDDDEE1E1E1DFDFDFD7D7D6D2CFCCD1CEC9D9D6CED6D4C9D5D3C6A09D9555505139373933333833363C3D3F4637363E3B3A424140482D2C3437343D5C5354928B76B1AA98B5ACA6BDB5A4D7CBB0E0D6C0
+B49D8CC1AA94C8BBADE6E5E0E7E8EAE3E3E5E6E6E7E7E7E5E3E3E0E8E6E2E9E6E1E4E1DAD9D7CCDAD8CBD4D0C897919047434439383B35353A37383E37363E39384043424A414048403D456A615FBAB49CD3CCB9D4CCC5D7CFC0CEC2AAC9BFAA
+BFA88DC9AF95D8C8BBE4E2E5E7E7EDE5E4E9E2E2E3D8D8D6CBCCC6D7D5D2DAD6D5E1DEDAE2DFD8E0DED4E2DCD6C7C0BE6F6A693C393B35343835353B3A3941403F4757565F504F57413F46665E58BEB89CCAC4AFC0B7B1D5CEBFCEC4B1CFC3B4
+B49F7DD1B599E0CFC5E6E4EDE6E6EFD2D1D6C1C0C2C8C8C5BCBDB7D2CFCED4CFD1E3DFDEE8E5E1E1DED8DCD6D2D6CFCB97918F4F4A4C3C3B3E38373C3F3E464342495B5A62515058413F46655D55B8B395C4BDA8C1B8B1DCD5C7E7DDCFDCCFC4
+A69C8BBCB19FDAD2CBE7E4E8E7E6E7C6C3C29B9896BFBBB8BEB9B6C5C1BFD6D2D2E6E2E0E9E5E2D8D4D0DAD6CCE1DBCEC9BFBB71686C3E3B413434383F3F3F4242434A4A4D4B4A505553597B746FBEB6AED2C9C4DED3C8DFD5BCE6D5C4DFCDBE
+8B8881ADAA9EE2DFD6ECE8E5EFEBE5DCD8D2B4AFABC1B9B6BEB5B4C9C3C1D4D0CDE1DDDAE7E3E0D5D1CEE1DFD1E4DFCBD5CAC1877C7E39353B3133354B4C4562635E65656652515678767A928B89C7BDC4DFD3DAE1D5C8DED2B2DEC9B5E0C9B7
+AAA193C1B9A6D1C9B9DED5CDE4DDD4D5CFC8CBC5C0C5BEBBC6C0BECFCAC7E4E0DDE0DCD9DBD7D4E1DDDAE7E4D7E8E3CDD9CEC19F95913D3A3B363738787974A4A5A2A6A6A6919195BAB9BCC0BBB8C3BBC0DAD0D5D6CBC0D4C9ADE0CDB9EBD5C3
+B3A490C2B39ACDBEA8CEBEB0CEC4B8BFB8ADD6D0C7C4BFBCD2CDCCD3CFCDE2DEDBE5E1DEE7E3E0EEEAE7E7E4D8E9E4D0DED4C4AEA59B403E3B3A3B3B787976C8C8C8CACACAEAEAECEDECEDE4E0DECEC8CCCCC3C6E1D8CFDFD6BFE0CEBBE5D1BF
+CFBBA1CAB799CAB69BD3BFAACABEADC4BDAEDED8CDCECAC5D0CDCCE7E4E2F4F0EDF6F2EFF5F1EEF3EFECE4E0D8E3DECDDFD5C4BDB4A745433E3537385E5E5FC6C6C6D5D5D5E4E4E3E6E6E5D9D7D5C8C4C5C2BBBBD3CBC4D1C8B8D6C6B4C8B7A4
+D3BEA1D4C09EC6B193D4BEA6CCBEA8D0C7B4E3DED0D7D4CDE2E3E1F6F4F3F8F4F1F7F3F0F9F5F2F4F0EDE3DEDADFD8D0DCD2C3BFB7A96967643A3B40555558BDBDBED4D4D4C4C4C2C3C3C0BFBFBEC6C4C3BCB6B5C2BBB6C3BAB0D2C3B2CBBBA7
+CFBB9DD7C4A2D3BFA1D2BDA5C8B9A1DACFBAE5DED0E0DFD7EEF0EEF6F5F3F6F2EFF0ECE9F6F2EFF1EDEADDD8DBDBD2D4D6CBC1CBC2B8C0BDBE6D6D7769686EC8C7CAC7C7C7BFC0BBCCCDC9CDCECED5D4D3C6C3C0CBC5C1CAC2BCDCCFBFE6D8C3
+C2B093CBB998D0BEA0CEBBA4CBBCA3D3C7B0DCD6C6DEDED6EFF3F1F4F4F2F5F1EEECE8E5EFEBE8E7E3E0D1CBD2D2C8D1D7CBC6DBD1CAD7D4DAAEAEBCB0AFB6D5D4D8A7A7A6C6C7C2EAEBE5DFE1E0D8D9D6D6D4CFDFDAD7DDD6D3E0D4C5D5C9B4
+CAB798C5B090C9B598C6B49BD8C5A7D4C2A7D6CAB9CFCAC2EAE9E9EFEDEEF0ECEAEBE8E2E7E4DFDCD8D7CFCACED0CACED5CDCADED6D2D6CED2C7C1C8C3BCBEC3BEBB9B9993C5C4C0EAEAE9EBECECE8E9E7EAEAE7E5E3E2E4E1E0DDD6CFCEC5BC}
+% Bird, unmodified 32 x 32 RGB
+\def\BirdPixels{%
+7C78797A76777571726F6B6C716D6E6A66676763646B6768716D6E7975767874757C7879797A7B7175767776787873767772747575746F75736E797771787779797A7B76787A75777C7B7C7C7C7C7C78797A76777773746E6A6B716D6E767273
+6F6B6C716D6E6F6B6C716D6E716D6E6D696A6F6B6C6D696A6D696A7A76777C78797B77787D797B7C787B7A777D77777F777B85808894818D9A6177865B73816778846C757E7174797A787B7C797A7B7778777374757172767273757172757172
+7975767C77787571727874757975767874757773747470717470717B7778827E7F827E7F888284868286787E836E7D87667C8C58708757708B4E6D874E6F864666794A637253626E5D626E6E6D757572747570717773747A7677787475787475
+7A76777976777875767A76777A77787E7B7C817D7E7C7879797576837F80858182817D7E7C787976787B6F818855758042697B365E78284D6E53728F7999B25C8095577A8D607A8D41516659606F7D7C807F7C7D7874757773747975767A7778
+7A79797E7D7D7D7C7C7B7A7A7776767A7879837F80837F807E7A7B7B77787976777B77787874766F76805776883E67793A5F6F3F6174597B968AA5BD94ACC186A0B487A1B588A0B471879C7585957A838B73777B7675757774737A78787D7E80
+7D7D7D8B8B8B8E8F8F8383837C7D7D7B7A7A7C78797D797A7F7B7C7773747571727773747973737479815974874D6F7F526B73748A92A5BECEA5BBCD92A7B88BA1B18A9FAF7C92A28197A78497A57E8A93757A7F797979827F7D80807F7F8183
+7979798282828989898685867E7E7E7776767976777C7879797576736F707672737A75767F79777D80838A9CAA8699A4889394A4AEADADBFC49BAFBA92A5B192A6B292A5B1889BA77D909C7F909B838E9781868A83838384827F848382818486
+7070707979797D7D7D7C7C7C797A797776777A7677807C7D7D797A7B77787B77797975757774737A81857E909E7E8B97A4A6A7B3B7B3A4B4B49CAFB498A9B098A9B092A3AA81929976878E7988907B878F7B81857E7E7E7E7B787E7E7D7B7D80
+706F707171717372727877777B7B7B7C7B7B7B78797E7A7B7F7B7C807C7D7F7B7D7F7B7C787B7B68757C5A6C7C6B7684939598A3A8A39AACA89CADAD9BA8AB94A1A58C999E7D8B8F778488738085757F867D8186838282807E7C7C7B7B7B7D7F
+7774757875757673747B77787E7B7C7E7B7C7B797A7F7D7E8887878280817876777776767477785C6368606871757B83838889888F878994868F998D9097928A90938A8F9691969C8288897D828283858985858A89888C8382867E7D817D7D81
+777576827F808481828683848785857E7D7D7B7B7B7E7F7F8989898C8C8C8283837C7D7D76797A777B7E85898E8C91958F95948C93888B93828F95878C918A898D8D8D909494979B82868684868688878B8381877D7C817D7C81818085818085
+7A7A7A8383838787879090909595958787877A7C7C787A7A878A89989B9A8B8E8D8588878084838D9393969B9E999FA19AA19C99A1939AA38F91988A858B818288818C918C8D918E7B7F7E7D7F818282867D7D827B7A7F7C7B807A797E7D7C81
+8082828184838486859193929396958F92918D93918F9694939A989097948188868087857F8682878E8B8C9292909694939A93919A8899A28B8F968981877D7E8477888E81868B837A7E7D7F81848281867D7C818180858584898382877F7E83
+A8AAA9A9ABAAA6A8A7A8AAAAA5A7A7A0A3A29BA09E979D9B909694868C8A848A88858C898A908C9196928B908E878C88858B838D95849DA59191968B82877D838A7A969D8D898F84787D7A7E81847D7E82808185898A8E8A8B8F86878B848589
+A49D9DA69F9FA69E9FA59E9EA59D9EA49C9DA29B9C9F98999F98999E9798A0999AA7A0A0A9A6A5A9A9A7A7A6A4A2A2A09FA09C9C9D989F9F9AA1A09C9E9C989C9C969D9F9891958E8A8F8A888E8A838A8889908E9299978D94928B93918D9493
+A39998A39998A29897A39998A49999A49A99A59A9AA29897A29897A39998A59A9AABA1A0ABA4A2ABA8A5ADA9A6ABA7A4A5A29F9C9896A7A2A0ADA5A4ACA3A2A9A2A0A19C9AA29F9CA2A19D9F9E999F9C98A09D99A3A09CA7A49FA6A39EA5A29E
+B3A9A6B6ADA9B7ADAAB2A9A5ADA4A0AAA19DA79E9AA59C98A69C99A79E9AA89F9BAAA19DAAA29EAAA39EA9A39EA7A09BA49D98A39D98A59E99A99E9DAA9E9EA79C9BA19997A29C99A5A19EA6A09DAAA09DAA9F9DABA09DAA9F9CA99E9CAA9F9D
+B4ABA3B6ACA5B6ADA6B2A9A1AAA19AA89F98AAA199AAA099ABA29AADA39CB0A7A0AEA59DA99F98A59C94A29991958B84988E879D938C999089A39A98A59C9BA29B999D9996A5A29FADADA9B0AFADB1AEAFB1AEB0B1AEB0B1ADB0AFACAEADAAAC
+ADA49BB3AAA1B8AFA6BBB2A9BAB2A9B8B0A7BAB2AABAB3AABEB7AFBCB5ADB1AAA3A59F98A59F97B2AAA2A29A928C837B948B829C938AA79F969F9B969F9E9A9B9B96959791ACB0AAB3B8B2B2B9B7AEB8BDB3BDC3BDC6CCBFC8CDBEC6CCBDC6CB
+B8B1A9BDB6AEBBB4ABB8B1A9BCB5ACB9B4ACB8B7B0B9B9B3C0C2BDC2C6C1B7BDBBB5BBB9B9BCB8BBBBB49B9B9493928BA7A69FACABA3A7A69EA3A59FA8ABA6979A959B9E99B5B9B3B7BBB6B5BCB9B2BEBFB6C2C3BBC5C5BBC3C2BBC1BFBBC0BE
+B6B0A6B8B1A7B2ABA1B3ACA2B3ACA2AFAAA0B0AFA5B2B3AAB4B6AEB9BEB7BAC0BCB9C0BCB3B4ACB3AFA2A19F949FA098B4B7B2B7BDBAB4BCBAB5BEBCB3BDBCA2ACABABB4B3B3BDBCAAB3B2A7B0AEAAB0ACAAAFAAA9ACA5A9AAA1AAA99FA9A79C
+B4AEA3B6B0A4ADA79BAFA99DB5AFA3B2ADA0B4B1A2AEAD9FAAAA9EADB0A4B2B6ADB3B8AFAEAB9EB2A998A9A396A8A79EB5BAB6B3BCBCAEBBBDB1BEBFB4C1C2B2BFC0B4C2C3B4C1C2B3C0C1B0B9B6ACADA5A2A197A19F93A19C8FA19A8CA49C8D
+B0AA9CB2AC9DABA597A9A394B4AEA0B4AE9EB2AD9BB0AD9AB0AE9DAFAF9FB2B4A6B4B7A9B1B1A5B7B4A9B7B6ACB5B5AEB5B7B2B1B6B2AFB5B3B2BAB8B6BFBDBAC3C1B9C2C0B1B9B7B1B9B7AFB5B2B1B4ADB0B1A8AAA99FA09D919E998CA6A092
+AAA595AFA998ABA594A39C8BADA795B2AB98AFA995ACA793ABA795ABAA98AEAE9FB3B5A7B3B5AAB4B6ADB7B8AFB7B8AFB4B4AAAFAEA4B0AFA4B7B7B0B7B8B2BDBEB8B9BAB4ACADA7ACADA7A7A9A4A6ABA7ACB0ABA9ABA5A3A39BA2A197A3A196
+A5A192AAA493A69F8DA29985AFA58FB3A995B0A897AFA899ACA799ABA89CABAA9FB0B0A7B4B3A6B1AE9FAFAD9DB0AD9DAFAC9CABA898ABA898B2AFA4B3B1A8B5B2A9ADAAA1A3A097A4A299A5A59EA2A6A29FA29DA1A29CA5A69EA3A399A2A094
+9A9788A19B8A9F97859D937FAA9F89B0A490AEA493B0A798B0A99BACA79AABA89DAEACA2AFAB9EADA797ABA594AAA494AAA494AAA594A6A191A8A59AADAAA1A9A69DA8A59CA9A69DA5A399A6A59EA5A9A5A0A39FA2A39DA3A39BA1A096A2A094
+A09C8DA9A392A8A08E9F9581A0957FA69A85A89C89A99D8CA79E8DA59E8EA49E91A49F93A8A194A9A091A69D8EA59C8DA59C8DA9A091ABA394ADA89EAFADA4ADAAA0AAA89FAAA79EA7A49BA5A59EA3A7A2A2A5A0A5A6A0A4A59DA2A197A3A195
+A7A394AEA897ADA593A89E8BA69B86A295809F917CA19380A09381A59B8AA79F8FA59E8FA79E90A69A8CA39789A29789A29688ADA193B5AA9CB0ABA1ACA9A0A9A69EA8A59CA7A49BA6A39AA4A49DA2A6A1A1A4A0A4A5A0A1A29AA5A49AAAA89C
+A29D8DA7A08FA8A08DA79D88A79C85A597809F8E78998975A19380ADA291AFA797ABA496ACA395ADA193A89D8EA79C8EA79C8EAB9F91AEA396AAA598AAA69CAAA79DA7A49BA5A39BA7A59EA7A8A1A6AAA5A6AAA5A6A8A2A5A7A0A5A69CA6A69C
+A39C8AA89F8CA79C87A59982A79A82A5957CA08F769D8C769E907EA59B8AA9A395A8A498A9A496ABA494A6A090A7A090AAA393AAA393A9A393A8A291A9A595A8A598A7A69DA4A59FA7A7A4A8AAA7A6ABA6A5AAA4A5AAA4A7ACA6A5AAA3A2A7A1
+A29B89A79D8AA095809C9079A69780A7977EA390789D8C769B8D7B9D9382A49E90A4A195A4A092A7A191A49F8FA59F8FA7A191AAA494ACA796ABA694AAA595A8A597A4A399A1A29CA6A6A4A7AAA7A6ABA5A4A9A3A4A9A3A2A7A1A3A8A2A8ADA7
+9E9785A097849A8F7A948871988A729B8B7297856D94826D9688769A907F9D97899D9A8EA19C8FA49E8EA6A090A6A090A59F8FA59F8FA8A292A9A392A8A393A7A497A2A298A0A19BA6A6A4A8ABA8A8ACA7A5AAA49FA49E989D979CA19BA5AAA4}
+
+\begin{document}
+\thispagestyle{first}
+{\sffamily\small\bfseries\color{accent}DEEP LEARNING PROJECT 1 \hfill FALL 2026}\par
+\vspace{2pt}{\color{ink}\sffamily\bfseries\fontsize{23}{26}\selectfont
+Learning from Persistent Errors in\\CIFAR-10 Classification\par}
+{\small\sffamily Repository credits: Lyapunov1999 / ych\hfill
+\href{https://github.com/Lyapunov1999/dl-kaggle-project1}{github.com/Lyapunov1999/dl-kaggle-project1}}\par
+\vspace{4pt}{\color{accent}\hrule height 1pt}
+\vspace{7pt}
+{\small
+\lead{Abstract.}Can a compact residual network improve by revisiting its mistakes?
+We compared two ways to exploit recurring CIFAR-10 errors: change which images
+the classifier sees during training, or change how it ranks plausible labels.
+On 386 images selected by historical model errors, the correct label appeared
+in a replay-trained classifier's first five choices 374 times. A reranker
+recovered 17 errors but overturned 17 correct decisions. Across three paired
+fine-tuning seeds, joint residual correction reached 95.64\% on filtered CIFAR-10,
+compared with 95.67\% for ordinary fine-tuning. The largest gain in the final
+paired study came from adding AutoAugment to FastCifar. Under a five-million-parameter
+limit, this single model achieved 96.41\% on filtered CIFAR-10 and 86.97\%
+on a separate CIFAR-10.2 sample with six-view inference.\par}
+\section{Introduction}
+A classifier that usually ranks the true class second when it errs invites
+a simple intervention: learn when to switch. The practical difficulty is
+that the same two classes also compete on images the classifier gets right.
+At 96\% accuracy, spoiling just one in every hundred correct decisions
+would cancel nearly a quarter of all possible corrections.
+
+We studied this trade-off in a course competition requiring a residual
+network trained from scratch with at most five million trainable parameters.
+We first compared how compact networks allocate their parameters. We then used
+out-of-fold errors to change training, tested whether a separate model could
+correct the remaining rankings, and finally compared two residual architectures
+under a shift in the image distribution.
+
+\vspace{7pt}
+\phase{Classification}{Small ResNet\\FastCifar, Airbench}\arr
+\phase{Error mining}{Repeated errors\\Balanced replay}\arr
+\phase{Reranking}{Top-$K$ choices\\Residual scores}\arr
+\phase{Transfer}{New image sample\\Paired augmentation}
+\fig{Experimental progression. The unit of comparison changed from a validation score to paired decisions on the same images, then to performance across datasets.}
+
+\section{Data and evaluation protocol}
+CIFAR-10 contains $32\times32$ RGB images from ten classes~\cite{cifar}.
+The 50,000 labeled course images matched the original training images and
+labels, with 5,000 per class. A separate 2,000-image competition set lacked
+local labels. All accuracies below are local measurements; no verified Kaggle
+public or private leaderboard score was available.
+
+\subsection{Development and holdout sets}
+The initial random split used 45,000 training and 5,000 validation images.
+Subsequent experiments reserved 250 images per class for development and
+another 250 for a disjoint random holdout (split seed 42), leaving 45,000
+for training. Development scores guided checkpoint selection. The holdout
+did not determine stopping but was inspected across studies, so it is not
+a one-time blind test. The clustered splits in Section~4 replace the development
+set and retain this holdout.
+
+\newpage
+\subsection{External evaluation and inference}
+For an additional same-source check, we filtered the official CIFAR-10 test
+set before scoring. We compared each image in both orientations with the course
+images, competition images and earlier rows in the same external sample.
+Removing 18 exact or mirrored matches and 136 near matches (channel-centered
+pixel cosine similarity at least 0.95) left 9,846 images. We use
+\emph{C10} for this filtered set, not the standard 10,000-image benchmark.
+
+We report Top-1 accuracy unless explicitly measuring candidate coverage.
+Single-view inference uses the unmodified image. Six-view test-time
+augmentation (TTA) assigns one quarter of the logit weight to each of the
+original and its mirror, and one eighth to each of two opposite one-pixel
+diagonal shifts with reflection padding and their mirrors. For a paired
+comparison we count wrong-to-right changes (fixes) and right-to-wrong
+changes (harms). Their difference divided by sample size gives the accuracy
+change. All subsequent results use six views unless marked otherwise.
+
+\section{From a small ResNet to Airbench}
+\subsection{Establishing the baseline}
+The first network used two residual blocks per stage at 32, 64, 128 and
+256 channels, with two $3\times3$ convolutions per block, projection shortcuts
+at transitions and global average pooling~\cite{resnet}. With random crops,
+horizontal flips and momentum SGD, this 2.80-million-parameter model reached
+93.96\% on the initial 5,000-image validation split using the original data
+loader and 94.26\% at epoch 93 using course images, both single-view.
+A wider 4.95-million-parameter Adam run peaked at 93.32\% despite reaching
+99.95\% training accuracy at the end. Width and optimizer changed together;
+fitting the training set more closely did not improve validation.
+
+We first checked whether label order or prediction export could explain
+the discrepancy. Reloading the wider model reproduced 4,666 of 5,000
+correct validation decisions and all 2,000 submitted predictions. This
+check ruled out an export mismatch for that run, not a difference between
+the course and competition image distributions.
+
+\subsection{A faster residual training recipe}
+FastCifar adapted the Airbench recipe~\cite{airbench}. Instead of learning
+the first filters from labels, it estimated a whitening basis from $2\times2$
+RGB patches in 4,096 training images and used both signs of each filter.
+Three stages with 128, 256 and 352 channels applied max pooling before a
+two-convolution residual branch. GELU activations and global max pooling
+replaced the baseline's ReLU and spatial averaging. Training combined
+Nesterov SGD, periodic weight averaging, label smoothing and Cutout.
+
+The 65-epoch model scored 95.36\% on the new development set with one
+view and 96.16\% with six. On the holdout, TTA increased correct predictions
+from 2,396 to 2,408. These within-checkpoint gains isolate inference;
+the change from the initial 94.26\% also involves a different split and training recipe.
+
+\lead{Testing scale sensitivity.}We continued the 65-epoch model for
+eight epochs with or without random resizing. Averaged over six synthetic
+resize conditions, scale augmentation raised accuracy from 92.04\% to
+95.28\%. On clean development images the change was only 95.96\% to
+96.04\%, still below the original 96.16\%. Robustness to the chosen
+distortion transferred poorly even to the unmodified images.
+
+\newpage
+\subsection{Which backbone should support repeated trials?}
+A four-stage average-pooling alternative reached 95.16\% on development,
+and a multiscale model trained to agree across augmented views reached
+93.28\%. Removing its extra views and consistency loss raised that score
+only to 93.48\%. The loss alone could not explain the gap to FastCifar.
+
+We next ran the original Airbench training schedules on the course split.
+The names 94, 95 and 96 denote recipes, not measured accuracies.
+The two shorter networks lacked residual shortcuts and served only as
+references. They reached 93.68\% and 94.44\% on development. The full
+96 model used 9.92 million parameters, beyond the course limit. Narrowing
+its stages to FastCifar's widths gave \emph{96-small}: the same 4,846,648
+total parameters as FastCifar, but a 37-epoch schedule with alternating
+flips, larger batches and a fixed final checkpoint.
+
+At 37 epochs, 96-small matched the full network within one development
+image (2,397 versus 2,396), took 189 rather than 238 GPU seconds, and
+scored 96.40\% versus 95.84\% on the holdout. On C10 the order reversed
+by just two images (9,405 versus 9,407). We chose 96-small for the repeated
+training trials, retaining the 65-epoch FastCifar model as the stronger
+C10 reference at 9,450 correct.
+
+\section{Hard examples: identification and training}
+\subsection{Where did errors concentrate?}
+For each development image we measured the largest cosine similarity
+to a training image in centered Airbench 96 feature space. The lowest
+decile contained 67 of the model's 104 errors. Applying the same similarity
+threshold to the unlabeled competition images flagged 460 of 2,000.
+Four classifiers disagreed on 199 of those 460 but only 65 of the other
+1,540. Disagreement identified a shift in model behavior without establishing
+which predictions were wrong.
+
+A seven-model comparison on the labeled holdout separated disagreement
+from systematic failure. The models disagreed on 161 images. All seven
+were wrong on 44, including 29 for which they gave the same wrong label.
+Of 85 images missed by at least four models, 51 were birds, cats or dogs.
+A detector based only on disagreement would overlook the unanimous errors.
+
+For a fixed diagnostic, we took C10 images missed by at least three of
+five historical classifiers: Airbench 96, 96-small, a RegMixup variant,
+an alternating-flip model and the 65-epoch FastCifar model. This yielded
+\textbf{H386}, including 185 images missed by all five. Its complement
+contains 9,460 images. H386 is selected using labels and model errors,
+not sampled at random. It disadvantages the selectors and similar models;
+we never used these 386 images as replay training data.
+
+H386 accounts for just 3.92\% of C10. A ten-percentage-point gain
+there is worth about 39 images, easily erased by a 0.41-point loss on
+the complement. We therefore tracked both groups rather than optimizing
+the hard subset in isolation.
+
+\subsection{Mining errors without using test labels}
+To test generalization to unfamiliar appearances, we clustered the
+47,500 non-holdout images separately by class into 64 groups per class,
+using image appearance rather than a trained network. We held out whole
+clusters totaling 250 images per class. Two seeds gave distinct clustered
+development sets, C1 and C2. Each required its own training run; scores
+on these splits are not interchangeable with random development scores.
+
+\newpage
+\lead{Sampling versus weighting.}On C1, a 96-small control saw all
+4,500 training images per class plus 620 extra randomly chosen views
+per class per epoch. Allocating the extra views to images with low
+similarity to their 20 nearest same-class neighbors, excluding the most
+extreme 2\%, reduced holdout accuracy from 96.24\% to 95.64\%. On C10 it
+fixed 125 errors and introduced 126. Visual rarity alone was a poor
+criterion for allocating extra training time.
+
+A second approach measured difficulty directly. In three-fold cross-validation,
+each image was scored by a model trained on the other two folds. We counted
+errors at epochs 12, 15 and 18 of the same fold model, not three independent
+seeds. Of 45,000 images, 3,137 were missed at least twice. Cats, dogs and
+birds accounted for 612, 561 and 442 of them, respectively. We assigned
+a raw loss multiplier of 1.7 to repeat errors except 225 extreme cases,
+1.3 to occasional or borderline errors and 1 to the remainder, then normalized
+the total weight within each class.
+
+The weighted model answered 86 rather than 82 H386 images correctly and
+gained seven on C10 (9,410 versus 9,403). However, C1 accuracy declined
+from 94.96\% to 94.80\%, and the holdout fell to 95.68\%. Neither sampling
+nor weighting improved both the holdout and C10.
+
+\lead{Combining related models.}To test whether several fine-tuning
+variants learned complementary corrections, we averaged five parameter
+updates from a common parent, rescaled the mean update and re-estimated
+batch-normalization statistics. The resulting single network got 106
+H386 images right, versus 72 for historical FastCifar. Outside H386 it
+lost 69 answers, leaving 9,415 correct on C10 versus 9,450. This comparison
+describes the trade-off across models, not the isolated effect of averaging.
+
+\subsection{Class-balanced mistake replay}
+On C2 we asked whether brief fine-tuning could target mistakes without
+displacing ordinary examples throughout training. A fresh out-of-fold
+pass identified 2,865 training errors at epoch 18. Starting from the same
+37-epoch checkpoint, two runs took 90 updates on 400 images each.
+The control drew 40 examples uniformly per class. Replay drew 30 correctly
+classified examples and 10 errors per class. This preserved class frequency
+while increasing mistake exposures from 2,323 to 9,000.
+
+\begin{center}\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Training condition & Mistake draws & C2 correct & H386 correct & H386 fixes / harms\\
+\midrule
+Before fine-tuning & --- & 2,365 & 80 & ---\\
+Balanced fine-tuning & 2,323 & 2,364 & 84 & ---\\
+Balanced replay & 9,000 & 2,366 & 94 & 27 / 17\\
+\bottomrule
+\end{tabular*}
+\end{center}
+\tabcap{One-pass replay. C2 has 2,500 images. Fixes and harms compare replay with the equal-budget fine-tuning control, not the initial checkpoint.}
+
+Replay gained ten H386 answers over the control but only two on C2
+(22 fixes and 20 harms). We therefore refreshed the error pool over five
+rounds. The development rule selected round two, with 15\% replay and a
+margin penalty against the out-of-fold rival class. Relative to ordinary
+fine-tuning from the same parent, it gained four H386 answers (20 fixes,
+16 harms) but lost 22 elsewhere (34 fixes, 56 harms). C10 fell from 9,394
+to 9,376 correct. We retained the original one-pass replay checkpoint
+for the ranking study.
+
+\newpage
+\section{Candidate reranking and residual learning}
+\subsection{Does a longer shortlist help?}
+The replay model classified 94 of the 386 historical hard images correctly.
+For another 192, the correct label ranked second. Of its 292 errors, 37
+were cats labeled as dogs, 30 were dogs labeled as cats, and 24 were birds
+labeled as deer or airplanes. We tested whether a small network could use
+agreement across views and spatial class evidence to resolve these contests.
+
+We froze the replay model and trained a separate 16,037-parameter attention
+head for each $K\in\{2,3,5\}$. Three models trained on 30,000 images each
+produced out-of-fold candidates for the other 15,000. Raw feature channels
+did not align across independently trained networks: their mean correlations
+with the deployment model on development images ranged from 0.006 to 0.373.
+Projecting spatial features onto each model's own class weights raised
+correlations for the maximum class responses to about 0.96. The heads used
+these responses, prototype similarities, logits, rank and view stability.
+
+Each head compared candidates by self-attention and learned score corrections
+from equally weighted cross-entropy and pairwise ranking losses. Only examples
+with the truth in the shortlist supplied supervision; non-leading true labels
+received $1.6\times$ weight. Even at $K=5$, only 2,748 of 44,912 covered
+training examples called for a change. Most examples rewarded keeping the
+original winner.
+
+\begin{center}\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{H386} & \multicolumn{3}{c}{C10 (9,846 images)}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-6}
+Decision & Covered & Fixes / harms & Covered (\%) & Fixes / harms & Top-1 (\%)\\
+\midrule
+Replay baseline & 94 & --- & 95.47 & --- & 95.47\\
+Top-2 & 286 & 22 / 21 & 98.82 & 73 / 71 & 95.49\\
+Top-3 & 335 & 13 / 17 & 99.42 & 60 / 61 & 95.46\\
+Top-5 & 374 & 17 / 17 & 99.87 & 60 / 63 & 95.44\\
+\bottomrule
+\end{tabular*}
+\end{center}
+\tabcap{Direct reranking, one seed. Coverage counts the original shortlists containing the truth (one choice for the baseline). Only the final column measures C10 accuracy after reranking.}
+
+\medskip
+\casepic{\CatPixels}{Fix: cat}{Dog $\rightarrow$ cat}{True rank 2}\hfill
+\casepic{\DogPixels}{Harm: dog}{Dog $\rightarrow$ cat}{True rank 1}\hfill
+\casepic{\BirdPixels}{Miss: bird}{Airplane $\rightarrow$ airplane}{True rank 3}
+\fig{Three H386 images from CIFAR-10~\cite{cifar}. Each arrow goes from the replay prediction to the direct Top-5 decision. The same switch helps the cat and hurts the dog.}
+
+All 17 Top-5 repairs came from rank two. None of the 88 additional
+opportunities at ranks three through five yielded a correction. Direct
+Top-2, Top-3 and Top-5 decisions lost three, five and two correct answers
+on C2. When we tuned a threshold on the gap between the two leading logits,
+the best gate disabled reranking for every $K$. A larger shortlist increased the oracle ceiling
+without providing a reliable way to identify a mistaken first choice.
+
+\newpage
+\subsection{Separating a residual head from further training}
+The shortlist experiment could not recover an absent label or change
+the image representation. We removed the shortlist constraint and let a
+15,633-parameter head adjust all ten logits. With image features $h(x)$,
+base logits $s$ and raw adjustments $d=\Delta_\theta(h(x),s)$, the new
+score for class $c$ was
+\[
+ s'_c=s_c+\lambda\left(d_c-\frac{1}{10}\sum_{j=1}^{10}d_j\right).
+\]
+The output layer started at zero, making the initial classifier identical
+to the replay model. The frozen version learned from rank-weighted out-of-fold
+cross-entropy. Joint training also updated the backbone, supervised both
+original and corrected logits, and penalized divergence from the starting
+classifier at temperature two. C2 selected a common positive scale across
+seeds for each method: 0.5 frozen and 1.5 joint.
+
+We compared both methods with five epochs of ordinary fine-tuning from
+the identical replay checkpoint. Three paired seeds (1729, 2843, 3911)
+matched batch order and, where applicable, augmentation. Batch-normalization
+running statistics stayed fixed. A further ablation set $\lambda=0$ only
+at inference after joint training.
+
+\begin{center}\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Method & C2 & Holdout & C10 & Other 9,460 & H386\\
+\midrule
+Replay checkpoint & 94.64 & 95.96 & 95.47 & 98.37 & 24.35\\
+Frozen residual head & 94.63 & 96.17 & 95.51 & 98.44 & 23.92\\
+Joint, head on & 94.88 & 96.13 & 95.64 & 98.55 & 24.35\\
+Joint, head off & 94.77 & 96.07 & 95.64 & 98.54 & 24.53\\
+Ordinary fine-tuning & 94.67 & 96.08 & \textbf{95.67} & 98.57 & 24.53\\
+\bottomrule
+\end{tabular*}
+\end{center}
+\tabcap{Six-view Top-1 accuracy (\%). Rows below the shared checkpoint are means of three fine-tuning runs, not ensembles or independent pretraining runs.}
+
+Against the replay checkpoint, joint training fixed 23 H386 decisions
+and spoiled 23 across three runs. All of its net gain came from the
+complement. Turning the joint head on rather than off at inference
+fixed 53 decisions and spoiled 53 across the three C10 evaluations.
+The head could still influence training, but ordinary
+fine-tuning gained 19.33 correct answers per run over replay, versus 17
+for joint training. The joint-minus-ordinary difference was $-0.024$
+percentage points (pp); a paired seed-and-image bootstrap interval
+extended from $-0.132$ to $+0.088$ pp (95\%). With only three seeds, this
+supports neither a reliable advantage nor a claim of equivalence.
+
+\subsection{A change in the dominant errors}
+An image-only audit matched all 2,000 competition images, in different
+order, to the CIFAR-10.2 test images~\cite{shift}. No test labels were
+used. We therefore evaluated on the separate CIFAR-10.2 \emph{training}
+partition, used here only for evaluation. The same filtering rule removed
+150 near matches from 10,000, leaving 9,850 images (C10.2). Historical
+FastCifar dropped from 95.98\% on C10 to 86.45\% on C10.2. Car--truck
+confusions rose from 28 to 302, overtaking cat--dog errors (89 to 143).
+Even perfect cat--dog separation would leave the largest new source of confusion untouched.
+
+\newpage
+\section{Comparative results under distribution shift}
+\subsection{Changing the representation and training distribution}
+Could additional course images close the gap? In a five-epoch pilot,
+we replaced 5,000 class-matched resampled training examples per epoch
+with the 5,000 previously reserved images. Over three seeds the gain on
+C10.2 averaged just 0.105 pp (paired image bootstrap interval:
+$-0.020$ to $+0.230$ pp). This pilot tested short continuation, not full
+retraining. We restored the original 45,000-image training split for
+the final comparisons.
+
+We paired FastCifar with Shake-Shake ResNet-26~\cite{shake}, which has
+four blocks at each of three widths $(w,2w,4w)$. Each block adds two
+residual branches to a shortcut. During training, a uniform draw per
+image and block mixes their outputs with weights $\alpha$ and $1-\alpha$;
+a fresh draw splits the backward gradient. At inference the weights
+are equal. The intent is to discourage the two branches from relying on
+a fixed division of work. We tested $w=32$ and $40$.
+
+AutoAugment (AA) instead varies the input~\cite{aa}. We sampled one
+of 25 published CIFAR-10 subpolicies after cropping and flipping, before
+Cutout. Each applies two operations with prescribed probabilities and
+magnitudes, exposing the classifier to changes in color and geometry
+without requiring new labels. We compared AA on and off within each
+base recipe, keeping Cutout at 10 pixels for FastCifar and 16 for Shake-Shake.
+
+\subsection{Selection and main comparison}
+Training used seed 2026 and a 100-epoch cap. Every five epochs, a gain
+exceeding 0.10 pp in single-view development accuracy reset patience;
+five unsuccessful checks stopped training. We selected the highest
+available development accuracy, preferring the earlier tie. FastCifar
+restarted from scratch. Shake-Shake resumed earlier runs with their
+optimizer states; the first eligible saved epochs for 32d, 32d+AA and
+40d+AA were 70, 15 and 5. Equal epoch caps therefore imply neither equal
+checkpoint availability nor equal computation.
+
+\begin{center}\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
+\toprule
+Model & M params & Epoch & Dev$_1$ & Holdout & C10 & C10.2 & H386\\
+\midrule
+FastCifar (historical) & 4.85 & 65 & 95.36 & 96.32 & 95.98 & 86.45 & 72\\
+\midrule
+FastCifar & 4.85 & 95 & 95.24 & 96.24 & 95.82 & 86.02 & 102\\
+\textbf{FastCifar + AA} & 4.85 & 100 & \textbf{95.96} & \textbf{96.60} & \textbf{96.41} & \textbf{86.97} & \textbf{142}\\
+Shake-Shake 32d (alt.) & 2.92 & 75 & 90.20 & 92.36 & 91.03 & 80.85 & 98\\
+Shake-Shake 32d & 2.92 & 100 & 95.00 & 95.28 & 94.86 & 84.38 & 106\\
+Shake-Shake 32d + AA & 2.92 & 95 & 93.84 & 94.40 & 93.94 & 84.10 & 115\\
+Shake-Shake 40d + AA & 4.56 & 100 & 94.96 & 95.56 & 94.90 & 85.16 & 132\\
+\bottomrule
+\end{tabular*}
+\end{center}
+\tabcap{Main comparison. Epoch is the selected checkpoint. Dev$_1$ is single-view development accuracy; holdout, C10 and C10.2 are six-view Top-1 percentages. H386 counts correct six-view decisions. The historical run followed its own schedule.}
+
+The development winner, FastCifar + AA, scored 2,415/2,500 on the holdout,
+9,493/9,846 on C10 and 8,567/9,850 on C10.2. Without TTA its two external
+scores were 95.93\% and 86.35\%, respectively. Only the alternative 32d
+run stopped early. It omitted Cutout and changed batch size, learning rate
+and weight decay, so its deficit cannot be attributed to Cutout alone.
+
+\newpage
+\subsection{Why the augmentation result depends on the recipe}
+AA improved FastCifar on C10 by 59 images: 40 on H386 and 19 elsewhere.
+On C10.2 it fixed 375 predictions and spoiled 281 ($+0.954$ pp, two-sided
+exact McNemar $p=0.000276$). The holdout gain was smaller, with 37 fixes
+and 28 harms ($p=0.321$). These tests describe paired images for fixed
+models, without adjustment for multiple comparisons or training-seed variation.
+
+\begin{center}
+\setlength{\unitlength}{1pt}
+\begin{picture}(440,91)
+\footnotesize\sffamily
+\color{slate}
+\newcommand{\gridline}[2]{\put(29,#1){\makebox(0,0)[r]{#2}}\put(36,#1){\color{grid}\line(1,0){309}}}
+\gridline{17}{90\%}\gridline{39}{92\%}\gridline{61}{94\%}\gridline{83}{96\%}
+\multiput(36,12)(38.5,0){9}{\line(0,1){3}}
+\put(36,5){\makebox(0,0){60}}\put(113,5){\makebox(0,0){70}}
+\put(190,5){\makebox(0,0){80}}\put(267,5){\makebox(0,0){90}}
+\put(344,5){\makebox(0,0){100}}\put(354,5){\makebox(0,0)[l]{Epoch}}
+\linethickness{1.2pt}
+% Points are single-view development accuracy in percent at epochs 60:5:100.
+\newcommand{\segment}[4]{\qbezier(#1,#2)(#1,#2)(#3,#4)\put(#1,#2){\circle*{3.5}}}
+\color{slate}
+\segment{36}{18.76}{74.5}{31.52}
+\segment{74.5}{31.52}{113}{44.28}
+\segment{113}{44.28}{151.5}{50.44}
+\segment{151.5}{50.44}{190}{57.48}
+\segment{190}{57.48}{228.5}{64.52}
+\segment{228.5}{64.52}{267}{69.36}
+\segment{267}{69.36}{305.5}{74.64}
+\segment{305.5}{74.64}{344}{74.2}
+\put(344,74.2){\circle*{3.5}}\put(354,70){\makebox(0,0)[l]{\bfseries FastCifar}}
+\color{accent}
+\segment{36}{14.8}{74.5}{17.88}
+\segment{74.5}{17.88}{113}{31.52}
+\segment{113}{31.52}{151.5}{46.04}
+\segment{151.5}{46.04}{190}{50.44}
+\segment{190}{50.44}{228.5}{64.96}
+\segment{228.5}{64.96}{267}{74.64}
+\segment{267}{74.64}{305.5}{73.76}
+\segment{305.5}{73.76}{344}{82.56}
+\put(344,82.56){\circle*{3.5}}\put(354,84){\makebox(0,0)[l]{\bfseries FastCifar + AA}}
+\end{picture}
+\end{center}
+\fig{FastCifar single-view development accuracy at five-epoch checks from epoch 60 onward. AA trailed at epoch 70 (91.32\% versus 92.48\%) but led at epoch 100 (95.96\% versus 95.20\%).}
+
+For Shake-Shake 32d, AA gained nine H386 answers but lost 100 elsewhere
+on C10. The C10.2 change was $-0.274$ pp (305 fixes, 332 harms;
+$p=0.303$). Widening the augmented model to 40d recovered 104 C10.2
+answers net, but there was no unaugmented 40d control. The two families
+also used different schedules and 88 versus 351 updates per epoch.
+The comparison therefore measures two training recipes, not an intrinsic
+incompatibility between Shake-Shake and AA.
+
+\lead{Complementarity and cost.}Shake-Shake 40d + AA solved 56 H386
+cases missed by FastCifar + AA, but missed 66 that FastCifar solved.
+Among 97 images missed by all 39 earlier prediction sets, it solved 13
+versus five for FastCifar + AA. On C10.2 it gained 266 and lost 445.
+Choosing the correct model with knowledge of each label would yield
+89.68\%, an oracle bound rather than a usable classifier. Six-view inference
+also cost 308 versus 77\,$\mu$s per image (median of 20 GPU-resident
+batches of 256 on an RTX 5080 Laptop GPU).
+
+\section{Conclusion}
+We select FastCifar with AutoAugment, a single 4,846,648-parameter network.
+Its advantage over the matched control extended to both the historical
+errors and their complement. By contrast, repeated replay shifted errors
+onto other images, and the learned residual did not outperform ordinary
+fine-tuning. The remaining 9.44 pp gap between C10 and C10.2 makes
+cross-dataset accuracy a more informative target than further gains on
+the same 386 selected images.
+
+\begingroup\small
+\begin{thebibliography}{6}
+\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}
+\bibitem{cifar} A. Krizhevsky. \emph{Learning Multiple Layers of Features from Tiny Images}. Technical report, University of Toronto, 2009.
+\bibitem{resnet} K. He, X. Zhang, S. Ren, and J. Sun. Deep residual learning for image recognition. \emph{CVPR}, 2016, pp. 770--778.
+\bibitem{airbench} K. Jordan. \href{https://arxiv.org/abs/2404.00498}{94\% on CIFAR-10 in 3.29 seconds on a single GPU}. arXiv:2404.00498, 2024. \href{https://github.com/KellerJordan/cifar10-airbench}{Airbench software}.
+\bibitem{shift} S. Lu et al. Harder or different? A closer look at distribution shift in dataset reproduction. \emph{ICML Workshop on Uncertainty and Robustness in Deep Learning}, 2020.
+\bibitem{shake} X. Gastaldi. \href{https://arxiv.org/abs/1705.07485}{Shake-Shake regularization}. arXiv:1705.07485, 2017.
+\bibitem{aa} E. D. Cubuk, B. Zoph, D. Man\'e, V. Vasudevan, and Q. V. Le. AutoAugment: Learning augmentation strategies from data. \emph{CVPR}, 2019, pp. 113--123.
+\end{thebibliography}
+\endgroup
+\end{document}
