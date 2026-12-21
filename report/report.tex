@@ -1,0 +1,2440 @@
+\documentclass[11pt,letterpaper]{article}
+
+% ============================================================
+% Packages and Formatting
+% ============================================================
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{subcaption}
+\usepackage{microtype}
+\usepackage{hyperref}
+\usepackage{xcolor}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+
+% ============================================================
+% Title and Author Information
+% ============================================================
+
+\title{
+    Beyond Fitting Hard Examples:\\
+    Investigating Generalization in
+    Capacity-Constrained Residual Networks
+}
+
+\author{
+    [Author Name]\\
+    New York University\\
+    Deep Learning -- Fall 2026
+}
+
+\date{}
+
+\begin{document}
+
+\maketitle
+
+% ============================================================
+% Abstract
+% ============================================================
+
+\begin{abstract}
+
+% [WRITING INSTRUCTIONS]
+%
+% Write this section AFTER completing the entire report.
+%
+% Summarize the research in approximately 150--250 words.
+%
+% Include:
+%
+% 1. The original classification task and architectural
+%    constraints.
+%
+% 2. The discrepancy between strong in-distribution
+%    performance and weaker cross-distribution performance.
+%
+% 3. The investigation of hard examples through:
+%       - Out-of-fold difficulty estimation;
+%       - Targeted training and resampling;
+%       - Representation-level analysis;
+%       - Decision-level correction.
+%
+% 4. The discovery that persistent difficulty depends on
+%    the model population and evaluation protocol.
+%
+% 5. The final cross-distribution comparison and model
+%    selection.
+%
+% 6. The principal scientific conclusion.
+%
+% Avoid listing every experimental method.
+% Do not claim that the hidden competition accuracy
+% has been independently verified.
+
+We trained residual classifiers from scratch for a ten-class image competition under a five-million-parameter limit. A 4.85-million-parameter FastCifar model reached 96.32\% on a reserved sample from the training source. With the same six-view inference, it achieved 95.98\% on filtered CIFAR-10 but only 86.45\% on a separate, filtered CIFAR-10.2 evaluation set. We investigated whether reallocating training effort toward difficult images could improve transfer. Out-of-fold predictions identified 3,137 repeatedly misclassified training examples. A targeted refinement classified all of them correctly but only 103 of 386 external images selected by historical classifiers. Layerwise retrieval showed that same-class neighbors became less accessible for many persistent errors. Yet the correct class often remained among the leading alternatives: a replay model covered 374 of 386 within five guesses. Re-ranking corrected 17 predictions and lost 17. Changing the reviewer population also changed which errors persisted and how much improvement the same intervention appeared to yield. In a final comparison selected by development accuracy, FastCifar with AutoAugment reached 96.41\% on filtered CIFAR-10 and 86.97\% on CIFAR-10.2, gaining 94 correct predictions over matched training on the latter. These are local evaluations, not competition scores. The experiments distinguish the ability to fit known errors from the ability to achieve net gains on new images.
+
+\end{abstract}
+
+
+% ============================================================
+% SECTION 1
+% ============================================================
+
+\section{Introduction}
+\label{sec:introduction}
+
+% PURPOSE:
+% Establish the original research problem and explain how
+% it developed into a broader investigation of generalization.
+
+
+\subsection{Task Definition and Architectural Constraints}
+
+% Describe the original course project.
+%
+% Include:
+% - CIFAR-10 image classification.
+% - Input resolution of 32 x 32.
+% - Residual convolutional architecture.
+% - Maximum parameter budget of five million.
+% - Training from scratch without pretrained weights.
+% - The objective of maximizing classification accuracy
+%   on unseen competition images.
+%
+% Clearly distinguish the original assignment requirements
+% from research objectives introduced later.
+%
+% Do not present 95% accuracy on every difficult subset
+% as an original course requirement.
+
+The course competition asked us to predict one of ten CIFAR-10 classes for each of 2,000 unseen $32\times32$ RGB images. We had 50,000 labeled images, equally divided among the ten classes \cite{cifar}. The classifier had to be a convolutional network with skip connections \cite{resnet}, trained from scratch without external training data or pretrained weights, with at most five million parameters. We report total parameter counts, including fixed filters where applicable. The objective was top-1 accuracy on the competition images. The later targets of 95\% on particular evaluation sets were experimental goals, not requirements of the assignment.
+
+The experimental code and historical records are available in the \href{https://github.com/Lyapunov1999/dl-kaggle-project1}{project repository}.
+
+
+\subsection{Motivation: Beyond In-Distribution Accuracy}
+
+% Introduce the empirical discrepancy that motivated
+% the subsequent investigation.
+%
+% Explain that improvements in training and local validation
+% accuracy did not necessarily establish improvements
+% on the intended target distribution.
+%
+% Introduce the distinction between:
+% - Optimization performance;
+% - In-distribution generalization;
+% - Cross-distribution generalization.
+%
+% Do not prematurely identify a specific cause of the gap.
+%
+% The exact competition score remains unverified.
+
+An early network classified nearly every augmented training example correctly by the end of training and reached 94.26\% on a random validation split. Reports of substantially lower competition performance raised two different concerns. The exported predictions might not correspond to the model we had evaluated, or the validation sample might not represent the images on which the model would be used. The surviving records do not identify a verified leaderboard score for a specific prediction file.
+
+We therefore separated three questions that a single accuracy cannot answer. Training performance measures how well optimization fits the examples supplied to the learner. A random split estimates performance on new images drawn in much the same way. To assess transfer, we also need labeled images collected under a different sampling procedure. Even perfect agreement between two random splits would leave this last question open.
+
+
+\subsection{Research Questions and Scope}
+
+% Introduce the major questions investigated in this report.
+%
+% RQ1:
+% How much classification performance can be obtained
+% under the given architectural constraints?
+%
+% RQ2:
+% Where are the remaining classification errors concentrated,
+% and how representative is the validation distribution?
+%
+% RQ3:
+% Can targeted learning from difficult examples improve
+% generalization to previously unseen examples?
+%
+% RQ4:
+% Do persistent errors arise from inadequate representations,
+% incorrect decision-making, or limitations in both?
+%
+% RQ5:
+% How does the definition of difficulty depend on the
+% model population and evaluation distribution?
+%
+% RQ6:
+% Which training strategies produce measurable net gains
+% across different data sources?
+%
+% Clarify that these questions emerged progressively
+% during an exploratory empirical investigation.
+%
+% Do not imply that all questions were formulated
+% before the experiments began.
+
+We began by asking how much accuracy the parameter budget allowed. As training error approached zero, the emphasis shifted to where the remaining errors occurred and whether our validation procedure exposed them. In particular, if a small part of the input space accounted for most errors, would shifting training effort toward that region help on \emph{other} images?
+
+Two explanations for persistent mistakes led to complementary experiments. A representation might place an image among examples of the wrong class, or the classifier might rank a plausible correct alternative just below its first choice. Both explanations presuppose a meaningful definition of persistence. We therefore examined how that definition changed with the models used to identify errors and with the source of the images. The final comparison asked which training changes corrected more predictions than they damaged across sources. These questions emerged during exploration; the experiments were not a single prespecified sequence of tests.
+
+
+% ============================================================
+% SECTION 2
+% ============================================================
+
+\section{Establishing a Strong Baseline under
+Architectural Constraints}
+\label{sec:baseline}
+
+% CENTRAL QUESTION:
+% Is the initial performance bottleneck primarily associated
+% with insufficient training or limited model capacity?
+
+
+\subsection{Initial Residual Network and Training Dynamics}
+
+% MOTIVATION:
+% Establish a reproducible starting point before introducing
+% architectural or methodological complexity.
+%
+% METHOD:
+% Describe the original residual architecture, training
+% configuration, optimization schedule, and parameter count.
+%
+% EVIDENCE:
+% Compare the 10-, 30-, and 100-epoch training configurations.
+%
+% Suggested results:
+% - 10 epochs: 86.56%.
+% - 30 epochs: 91.54%.
+% - 100 epochs: 93.96%.
+%
+% FIGURE:
+% Training and validation accuracy curves.
+%
+% INTERPRETATION:
+% Longer training substantially improves the initial baseline,
+% but the improvement eventually becomes less pronounced.
+%
+% CAUTION:
+% Different cosine schedules are not equivalent to
+% truncating the same training trajectory.
+
+The starting network used a $3\times3$ stem followed by four stages of widths 32, 64, 128 and 256. Each stage contained two blocks with two $3\times3$ convolutions, batch normalization \cite{bn} and ReLU activations. Strided projections aligned the shortcuts at resolution changes. Global average pooling and a linear classifier brought the total to 2,797,610 parameters. We trained on 45,000 images with random crops and flips, minimizing cross-entropy by momentum SGD (batch 256, initial rate 0.1, momentum 0.9, weight decay $5\times10^{-4}$). A random 5,000-image split, denoted V5k, determined the best epoch.
+
+With cosine decay over 10, 30 and 100 epochs, the best V5k accuracies were 86.56\%, 91.54\% and 93.96\%, at epochs 10, 28 and 88, respectively. The first 20 additional epochs bought 4.98 percentage points (pp); the next 70 bought 2.42. These are separate schedules. For example, at epoch 10 the 100-epoch run was still at 77.14\% on V5k, well below the endpoint of the short schedule.
+
+\begin{figure}[htbp]
+\centering\small
+\setlength{\unitlength}{1pt}
+\begin{picture}(388,132)
+\linethickness{0.35pt}
+\put(26,33){\makebox(0,0)[r]{40\%}}\put(32,33){\color{black!20}\line(1,0){330}}
+\put(26,63){\makebox(0,0)[r]{60\%}}\put(32,63){\color{black!20}\line(1,0){330}}
+\put(26,93){\makebox(0,0)[r]{80\%}}\put(32,93){\color{black!20}\line(1,0){330}}
+\put(26,123){\makebox(0,0)[r]{100\%}}\put(32,123){\color{black!20}\line(1,0){330}}
+\put(32,10){\makebox(0,0){1}}
+\put(95.33,10){\makebox(0,0){20}}
+\put(162,10){\makebox(0,0){40}}
+\put(228.67,10){\makebox(0,0){60}}
+\put(295.33,10){\makebox(0,0){80}}
+\put(362,10){\makebox(0,0){100}}
+\linethickness{0.95pt}
+{\color{blue!57!black}
+\qbezier(32,29.07)(33.67,43.18)(35.33,57.28)
+\qbezier(35.33,57.28)(37,64.12)(38.67,70.96)
+\qbezier(38.67,70.96)(40.33,75.13)(42,79.29)
+\qbezier(42,79.29)(43.67,82.5)(45.33,85.7)
+\qbezier(45.33,85.7)(47,88.04)(48.67,90.39)
+\qbezier(48.67,90.39)(50.33,91.93)(52,93.47)
+\qbezier(52,93.47)(53.67,94.69)(55.33,95.92)
+\qbezier(55.33,95.92)(57,97.03)(58.67,98.15)
+\qbezier(58.67,98.15)(60.33,98.61)(62,99.08)
+\qbezier(62,99.08)(63.67,99.63)(65.33,100.19)
+\qbezier(65.33,100.19)(67,100.64)(68.67,101.09)
+\qbezier(68.67,101.09)(70.33,101.61)(72,102.14)
+\qbezier(72,102.14)(73.67,102.37)(75.33,102.6)
+\qbezier(75.33,102.6)(77,103.06)(78.67,103.53)
+\qbezier(78.67,103.53)(80.33,103.86)(82,104.2)
+\qbezier(82,104.2)(83.67,104.27)(85.33,104.34)
+\qbezier(85.33,104.34)(87,104.64)(88.67,104.93)
+\qbezier(88.67,104.93)(90.33,105.18)(92,105.42)
+\qbezier(92,105.42)(93.67,105.53)(95.33,105.64)
+\qbezier(95.33,105.64)(97,105.87)(98.67,106.09)
+\qbezier(98.67,106.09)(100.33,106.3)(102,106.51)
+\qbezier(102,106.51)(103.67,106.62)(105.33,106.72)
+\qbezier(105.33,106.72)(107,106.95)(108.67,107.18)
+\qbezier(108.67,107.18)(110.33,107.3)(112,107.41)
+\qbezier(112,107.41)(113.67,107.41)(115.33,107.41)
+\qbezier(115.33,107.41)(117,107.73)(118.67,108.05)
+\qbezier(118.67,108.05)(120.33,108.19)(122,108.33)
+\qbezier(122,108.33)(123.67,108.55)(125.33,108.77)
+\qbezier(125.33,108.77)(127,108.97)(128.67,109.18)
+\qbezier(128.67,109.18)(130.33,109.35)(132,109.52)
+\qbezier(132,109.52)(133.67,109.46)(135.33,109.39)
+\qbezier(135.33,109.39)(137,109.46)(138.67,109.53)
+\qbezier(138.67,109.53)(140.33,109.69)(142,109.84)
+\qbezier(142,109.84)(143.67,110.11)(145.33,110.38)
+\qbezier(145.33,110.38)(147,110.61)(148.67,110.85)
+\qbezier(148.67,110.85)(150.33,110.91)(152,110.98)
+\qbezier(152,110.98)(153.67,110.99)(155.33,110.99)
+\qbezier(155.33,110.99)(157,111.23)(158.67,111.46)
+\qbezier(158.67,111.46)(160.33,111.73)(162,111.99)
+\qbezier(162,111.99)(163.67,111.95)(165.33,111.92)
+\qbezier(165.33,111.92)(167,112.13)(168.67,112.35)
+\qbezier(168.67,112.35)(170.33,112.36)(172,112.37)
+\qbezier(172,112.37)(173.67,112.54)(175.33,112.71)
+\qbezier(175.33,112.71)(177,112.97)(178.67,113.23)
+\qbezier(178.67,113.23)(180.33,113.31)(182,113.38)
+\qbezier(182,113.38)(183.67,113.31)(185.33,113.24)
+\qbezier(185.33,113.24)(187,113.67)(188.67,114.09)
+\qbezier(188.67,114.09)(190.33,114.11)(192,114.13)
+\qbezier(192,114.13)(193.67,114.08)(195.33,114.04)
+\qbezier(195.33,114.04)(197,114.37)(198.67,114.7)
+\qbezier(198.67,114.7)(200.33,114.55)(202,114.4)
+\qbezier(202,114.4)(203.67,114.69)(205.33,114.97)
+\qbezier(205.33,114.97)(207,115.23)(208.67,115.49)
+\qbezier(208.67,115.49)(210.33,115.73)(212,115.98)
+\qbezier(212,115.98)(213.67,115.92)(215.33,115.86)
+\qbezier(215.33,115.86)(217,116.26)(218.67,116.67)
+\qbezier(218.67,116.67)(220.33,116.77)(222,116.88)
+\qbezier(222,116.88)(223.67,116.98)(225.33,117.08)
+\qbezier(225.33,117.08)(227,117.18)(228.67,117.29)
+\qbezier(228.67,117.29)(230.33,117.4)(232,117.51)
+\qbezier(232,117.51)(233.67,117.7)(235.33,117.9)
+\qbezier(235.33,117.9)(237,118.12)(238.67,118.33)
+\qbezier(238.67,118.33)(240.33,118.37)(242,118.4)
+\qbezier(242,118.4)(243.67,118.64)(245.33,118.88)
+\qbezier(245.33,118.88)(247,118.94)(248.67,118.99)
+\qbezier(248.67,118.99)(250.33,119.18)(252,119.37)
+\qbezier(252,119.37)(253.67,119.44)(255.33,119.51)
+\qbezier(255.33,119.51)(257,119.79)(258.67,120.07)
+\qbezier(258.67,120.07)(260.33,120.22)(262,120.38)
+\qbezier(262,120.38)(263.67,120.41)(265.33,120.44)
+\qbezier(265.33,120.44)(267,120.71)(268.67,120.98)
+\qbezier(268.67,120.98)(270.33,121.04)(272,121.09)
+\qbezier(272,121.09)(273.67,121.25)(275.33,121.42)
+\qbezier(275.33,121.42)(277,121.47)(278.67,121.53)
+\qbezier(278.67,121.53)(280.33,121.69)(282,121.85)
+\qbezier(282,121.85)(283.67,121.87)(285.33,121.89)
+\qbezier(285.33,121.89)(287,122.02)(288.67,122.15)
+\qbezier(288.67,122.15)(290.33,122.23)(292,122.31)
+\qbezier(292,122.31)(293.67,122.33)(295.33,122.35)
+\qbezier(295.33,122.35)(297,122.49)(298.67,122.63)
+\qbezier(298.67,122.63)(300.33,122.67)(302,122.7)
+\qbezier(302,122.7)(303.67,122.7)(305.33,122.71)
+\qbezier(305.33,122.71)(307,122.75)(308.67,122.79)
+\qbezier(308.67,122.79)(310.33,122.79)(312,122.79)
+\qbezier(312,122.79)(313.67,122.83)(315.33,122.87)
+\qbezier(315.33,122.87)(317,122.89)(318.67,122.91)
+\qbezier(318.67,122.91)(320.33,122.9)(322,122.9)
+\qbezier(322,122.9)(323.67,122.91)(325.33,122.93)
+\qbezier(325.33,122.93)(327,122.94)(328.67,122.95)
+\qbezier(328.67,122.95)(330.33,122.92)(332,122.9)
+\qbezier(332,122.9)(333.67,122.9)(335.33,122.9)
+\qbezier(335.33,122.9)(337,122.94)(338.67,122.97)
+\qbezier(338.67,122.97)(340.33,122.96)(342,122.94)
+\qbezier(342,122.94)(343.67,122.95)(345.33,122.95)
+\qbezier(345.33,122.95)(347,122.95)(348.67,122.94)
+\qbezier(348.67,122.94)(350.33,122.94)(352,122.94)
+\qbezier(352,122.94)(353.67,122.95)(355.33,122.96)
+\qbezier(355.33,122.96)(357,122.96)(358.67,122.96)
+\qbezier(358.67,122.96)(360.33,122.95)(362,122.94)
+}
+{\color{orange!85!black}
+\qbezier(32,48.6)(33.67,55.56)(35.33,62.52)
+\qbezier(35.33,62.52)(37,68.56)(38.67,74.61)
+\qbezier(38.67,74.61)(40.33,76.75)(42,78.9)
+\qbezier(42,78.9)(43.67,77.08)(45.33,75.27)
+\qbezier(45.33,75.27)(47,81.24)(48.67,87.21)
+\qbezier(48.67,87.21)(50.33,88.11)(52,89.01)
+\qbezier(52,89.01)(53.67,90.91)(55.33,92.82)
+\qbezier(55.33,92.82)(57,92.61)(58.67,92.4)
+\qbezier(58.67,92.4)(60.33,90.56)(62,88.71)
+\qbezier(62,88.71)(63.67,87.9)(65.33,87.09)
+\qbezier(65.33,87.09)(67,89.31)(68.67,91.53)
+\qbezier(68.67,91.53)(70.33,93.48)(72,95.43)
+\qbezier(72,95.43)(73.67,95.22)(75.33,95.01)
+\qbezier(75.33,95.01)(77,93.84)(78.67,92.67)
+\qbezier(78.67,92.67)(80.33,95.31)(82,97.95)
+\qbezier(82,97.95)(83.67,99.07)(85.33,100.2)
+\qbezier(85.33,100.2)(87,97.45)(88.67,94.71)
+\qbezier(88.67,94.71)(90.33,94.4)(92,94.08)
+\qbezier(92,94.08)(93.67,95.72)(95.33,97.35)
+\qbezier(95.33,97.35)(97,97.41)(98.67,97.47)
+\qbezier(98.67,97.47)(100.33,99.36)(102,101.25)
+\qbezier(102,101.25)(103.67,99.75)(105.33,98.25)
+\qbezier(105.33,98.25)(107,95.03)(108.67,91.8)
+\qbezier(108.67,91.8)(110.33,96.36)(112,100.92)
+\qbezier(112,100.92)(113.67,101.22)(115.33,101.52)
+\qbezier(115.33,101.52)(117,100)(118.67,98.49)
+\qbezier(118.67,98.49)(120.33,99.22)(122,99.96)
+\qbezier(122,99.96)(123.67,98.42)(125.33,96.87)
+\qbezier(125.33,96.87)(127,97.83)(128.67,98.79)
+\qbezier(128.67,98.79)(130.33,101.04)(132,103.29)
+\qbezier(132,103.29)(133.67,102.62)(135.33,101.94)
+\qbezier(135.33,101.94)(137,100.86)(138.67,99.78)
+\qbezier(138.67,99.78)(140.33,101.13)(142,102.48)
+\qbezier(142,102.48)(143.67,100.48)(145.33,98.49)
+\qbezier(145.33,98.49)(147,100.19)(148.67,101.88)
+\qbezier(148.67,101.88)(150.33,101.91)(152,101.94)
+\qbezier(152,101.94)(153.67,103.8)(155.33,105.66)
+\qbezier(155.33,105.66)(157,104.75)(158.67,103.83)
+\qbezier(158.67,103.83)(160.33,103.31)(162,102.78)
+\qbezier(162,102.78)(163.67,103.53)(165.33,104.28)
+\qbezier(165.33,104.28)(167,103.03)(168.67,101.79)
+\qbezier(168.67,101.79)(170.33,100.29)(172,98.79)
+\qbezier(172,98.79)(173.67,101.17)(175.33,103.56)
+\qbezier(175.33,103.56)(177,102.91)(178.67,102.27)
+\qbezier(178.67,102.27)(180.33,102.42)(182,102.57)
+\qbezier(182,102.57)(183.67,103.53)(185.33,104.49)
+\qbezier(185.33,104.49)(187,101.93)(188.67,99.36)
+\qbezier(188.67,99.36)(190.33,103.37)(192,107.37)
+\qbezier(192,107.37)(193.67,105.88)(195.33,104.4)
+\qbezier(195.33,104.4)(197,105.06)(198.67,105.72)
+\qbezier(198.67,105.72)(200.33,105.47)(202,105.21)
+\qbezier(202,105.21)(203.67,105.9)(205.33,106.59)
+\qbezier(205.33,106.59)(207,106.8)(208.67,107.01)
+\qbezier(208.67,107.01)(210.33,106.62)(212,106.23)
+\qbezier(212,106.23)(213.67,106.02)(215.33,105.81)
+\qbezier(215.33,105.81)(217,106.09)(218.67,106.38)
+\qbezier(218.67,106.38)(220.33,105.45)(222,104.52)
+\qbezier(222,104.52)(223.67,105.7)(225.33,106.89)
+\qbezier(225.33,106.89)(227,107.34)(228.67,107.79)
+\qbezier(228.67,107.79)(230.33,108.1)(232,108.42)
+\qbezier(232,108.42)(233.67,108.33)(235.33,108.24)
+\qbezier(235.33,108.24)(237,108.06)(238.67,107.88)
+\qbezier(238.67,107.88)(240.33,108.39)(242,108.9)
+\qbezier(242,108.9)(243.67,108.08)(245.33,107.25)
+\qbezier(245.33,107.25)(247,107.73)(248.67,108.21)
+\qbezier(248.67,108.21)(250.33,108.05)(252,107.88)
+\qbezier(252,107.88)(253.67,109.16)(255.33,110.43)
+\qbezier(255.33,110.43)(257,110.12)(258.67,109.8)
+\qbezier(258.67,109.8)(260.33,109.23)(262,108.66)
+\qbezier(262,108.66)(263.67,109.23)(265.33,109.8)
+\qbezier(265.33,109.8)(267,110.22)(268.67,110.64)
+\qbezier(268.67,110.64)(270.33,110.4)(272,110.16)
+\qbezier(272,110.16)(273.67,110.4)(275.33,110.64)
+\qbezier(275.33,110.64)(277,110.8)(278.67,110.97)
+\qbezier(278.67,110.97)(280.33,111.41)(282,111.84)
+\qbezier(282,111.84)(283.67,111.69)(285.33,111.54)
+\qbezier(285.33,111.54)(287,111.99)(288.67,112.44)
+\qbezier(288.67,112.44)(290.33,112.41)(292,112.38)
+\qbezier(292,112.38)(293.67,112.29)(295.33,112.2)
+\qbezier(295.33,112.2)(297,112.59)(298.67,112.98)
+\qbezier(298.67,112.98)(300.33,112.98)(302,112.98)
+\qbezier(302,112.98)(303.67,112.94)(305.33,112.89)
+\qbezier(305.33,112.89)(307,113.19)(308.67,113.49)
+\qbezier(308.67,113.49)(310.33,113.32)(312,113.16)
+\qbezier(312,113.16)(313.67,113.37)(315.33,113.58)
+\qbezier(315.33,113.58)(317,113.59)(318.67,113.61)
+\qbezier(318.67,113.61)(320.33,113.77)(322,113.94)
+\qbezier(322,113.94)(323.67,113.85)(325.33,113.76)
+\qbezier(325.33,113.76)(327,113.58)(328.67,113.4)
+\qbezier(328.67,113.4)(330.33,113.49)(332,113.58)
+\qbezier(332,113.58)(333.67,113.59)(335.33,113.61)
+\qbezier(335.33,113.61)(337,113.7)(338.67,113.79)
+\qbezier(338.67,113.79)(340.33,113.78)(342,113.76)
+\qbezier(342,113.76)(343.67,113.72)(345.33,113.67)
+\qbezier(345.33,113.67)(347,113.73)(348.67,113.79)
+\qbezier(348.67,113.79)(350.33,113.85)(352,113.91)
+\qbezier(352,113.91)(353.67,113.76)(355.33,113.61)
+\qbezier(355.33,113.61)(357,113.65)(358.67,113.7)
+\qbezier(358.67,113.7)(360.33,113.73)(362,113.76)
+}
+\end{picture}
+
+\textcolor{blue!57!black}{\rule{15pt}{1.4pt} Training (augmented)}
+\qquad\textcolor{orange!85!black}{\rule{15pt}{1.4pt} V5k (clean)}
+\caption{Accuracy by epoch in the 100-epoch SGD run. Each observation is one epoch; training accuracy accumulates predictions made during updates.}
+\label{fig:curves}
+\end{figure}
+
+Figure~\ref{fig:curves} shows why poor fit became a less persuasive explanation for the remaining mistakes. Online training accuracy reached 99.96\% by epoch 100, while validation ended at 93.84\%, slightly below its peak. The separation is descriptive: the two series use different transforms and only validation evaluates a fixed checkpoint.
+
+
+\subsection{Architectural and Optimization Alternatives}
+
+% MOTIVATION:
+% Investigate whether additional capacity or alternative
+% architectural choices can overcome the emerging plateau.
+%
+% METHODS:
+% Summarize representative experiments involving:
+% - Increased channel width;
+% - Alternative optimization configurations;
+% - Modified downsampling;
+% - Residual shortcut design;
+% - Squeeze-and-excitation attention.
+%
+% TABLE:
+% Architecture, parameter count, optimizer,
+% training budget, and validation accuracy.
+%
+% INTERPRETATION:
+% Explain why increased architectural complexity did not
+% provide convincing evidence of superior performance.
+%
+% CAUTION:
+% Several configurations change multiple factors
+% simultaneously. Do not interpret them as isolated
+% architectural or optimizer ablations.
+
+We next considered whether distributing channels differently or preserving spatial detail during downsampling would improve validation performance. Widening the four stages nearly exhausted the budget. A three-stage alternative kept a larger final feature map; in a further variant the second convolution took the stride and the shortcut averaged spatially before projection. Squeeze-and-excitation (SE) gates \cite{se} allowed the image to modulate channel responses.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Best single-view V5k accuracy. Epochs show best/observed. The first row repeats the original design using the course PNGs.}
+\label{tab:early}
+\begin{tabular}{@{}lrlrr@{}}
+\toprule
+Stages or modification & Parameters & Optimizer & Epochs & V5k (\%)\\
+\midrule
+32/64/128/256 & 2,797,610 & SGD & 93/100 & 94.26\\
+48/96/192/320 & 4,947,770 & Adam & 98/100 & 93.32\\
+64/128/256, three blocks each & 4,327,754 & Adam & 99/100 & 93.32\\
+Delayed stride, pooled skip & 4,327,754 & Adam & 182/200 & 93.56\\
+Pooled skip, SE, batch 512 & 4,362,986 & Adam & 64/68 & 92.12\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+None of these runs exceeded the smaller SGD model (Table~\ref{tab:early}). The wider model also changed the optimizer to Adam \cite{adam} at 0.001; the downsampling comparison changed the training horizon, and the SE record ends before its planned 100 epochs. Two three-stage runs reached 93.32\%, but the archived shortcut definitions execute the same operations. They provide no shortcut ablation. The evidence supported trying a different training recipe rather than attributing the plateau to any one architectural choice.
+
+
+\subsection{An Airbench-Inspired Efficient Residual Baseline}
+
+% MOTIVATION:
+% Investigate whether a more effective training recipe
+% can outperform conventional architectural expansion.
+%
+% METHOD:
+% Describe the FastCifar architecture and training recipe.
+%
+% Include:
+% - Patch whitening using 2 x 2 RGB patches;
+% - Three-stage convolutional architecture;
+% - Residual connections;
+% - GELU activations;
+% - Nesterov momentum;
+% - Label smoothing;
+% - Cutout;
+% - Lookahead updates;
+% - Test-time augmentation.
+%
+% FIGURE:
+% Architecture diagram of the selected FastCifar model.
+%
+% Report the parameter count of 4,846,648.
+%
+% Explain the mathematical or computational motivation
+% of the most important components.
+%
+% Avoid reproducing implementation details that do not
+% contribute to the research argument.
+
+FastCifar adapted the CIFAR-10 Airbench recipe \cite{air} to a residual model with 4,846,648 parameters. It spent little capacity on the first transformation. For overlapping $2\times2$ RGB patches $p$ from 4,096 normalized training images, let $(\lambda_j,u_j)$ be eigenpairs of the empirical second moment $\frac{1}{M}\sum_{p}pp^\top$. The 24 fixed filters were
+\[
+                 w_j^\pm=\pm u_j/\sqrt{\lambda_j+5\times10^{-4}},\qquad j=1,\ldots,12.
+\]
+The scaling reduces the dominance of high-variance patch directions; paired signs make both polarities available before GELU \cite{gelu}. A small offset limits amplification in low-variance directions.
+
+\begin{figure}[htbp]
+\centering\small
+\fbox{\shortstack{RGB\\$32^2\times3$}}\,$\to$\,
+\fbox{\shortstack{Whiten\\$31^2\times24$}}\,$\to$\,
+\fbox{\shortstack{Stage 1\\$15^2\times128$}}\,$\to$\,
+\fbox{\shortstack{Stage 2\\$7^2\times256$}}\,$\to$\,
+\fbox{\shortstack{Stage 3\\$3^2\times352$}}
+
+\smallskip
+$\displaystyle u=\mathrm{GELU}(\mathrm{BN}(\mathrm{MaxPool}_2(\mathrm{Conv}_{3\times3}(x))))$
+\quad$\displaystyle x'=\mathrm{GELU}(u+F(u))$
+
+\smallskip
+$\displaystyle 3^2\times352\ \xrightarrow{\text{spatial max}}\ 352\
+\xrightarrow{\text{linear, divide by 9}}\ 10\ \text{logits}$
+\caption{FastCifar. Each stage downsamples before its skip connection. The residual path $F$ has two normalized $3\times3$ convolutions with an intervening GELU.}
+\label{fig:fast}
+\end{figure}
+
+The pooled skip in each stage of Figure~\ref{fig:fast} lets the residual path operate at reduced resolution. Nesterov momentum and a short warm-up preceded linear learning-rate decay. Every five updates a Lookahead-style interpolation \cite{look} pulled the live state toward a running average, with more weight on the previous average late in training. Label smoothing \cite{smooth} reduced the incentive to drive a single logit arbitrarily high, while Cutout \cite{cutout} masked a patch so that a local cue could not always be used. At inference we combined logits from crops and reflections of the same image, without adding parameters.
+
+
+\subsection{Baseline Performance and Remaining Questions}
+
+% EVIDENCE:
+% Report training, validation, and held-out performance.
+%
+% Distinguish single-view from six-view inference.
+%
+% Suggested results:
+% - Validation: 95.36% / 96.16%.
+% - Held-out: 95.84% / 96.32%.
+%
+% Explain the revised train/validation/held-out protocol.
+%
+% INTERPRETATION:
+% A strong in-distribution baseline has been established.
+%
+% However, strong performance on another sample from
+% the same source does not establish robustness to
+% a different data-generating distribution.
+%
+% TRANSITION:
+% The next question is no longer simply how to increase
+% model capacity, but whether the existing evaluation
+% protocol captures the relevant generalization problem.
+
+We replaced V5k with a class-stratified partition: 45,000 fitting images, 2,500 development images (V) and 2,500 reserved images (R). Within the historical FastCifar run, six-view accuracy on V determined the checkpoint, breaking ties by single-view accuracy. Training and development had to exceed 95\% before the separate evaluation on R. The selected epoch was 65. The six-view predictor assigned one quarter each to the original and its reflection, and one eighth each to two opposite one-pixel diagonal shifts and their reflections.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Fixed-checkpoint FastCifar accuracy. Training images are reevaluated without random training augmentation.}
+\label{tab:fast}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Inference & Fit (45,000) & V (2,500) & R (2,500)\\
+\midrule
+Single view & 44,984 (99.96\%) & 2,384 (95.36\%) & 2,396 (95.84\%)\\
+Six views & 44,995 (99.99\%) & 2,404 (96.16\%) & 2,408 (96.32\%)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Six views added 20 correct predictions on V and 12 on R (Table~\ref{tab:fast}). The selected result thus held up on a second sample from the course source. It did not resolve the reported discrepancy. In particular, comparing 96.16\% with 94.26\% would mix changes in architecture, optimization, inference and validation membership. We needed a way to study what the random split omitted.
+
+
+% ============================================================
+% SECTION 3
+% ============================================================
+
+\section{Investigating the Generalization Gap}
+\label{sec:generalization_gap}
+
+% CENTRAL QUESTION:
+% Why might a classifier with strong local validation
+% performance generalize poorly to the intended target?
+
+
+\subsection{Data Integrity and Evaluation Pipeline}
+
+% MOTIVATION:
+% Before attributing the discrepancy to distribution shift,
+% exclude identifiable implementation and evaluation errors.
+%
+% Describe the audit of:
+% - Image-label correspondence;
+% - Filename and sample-ID alignment;
+% - Class ordering;
+% - Checkpoint selection;
+% - Preprocessing consistency;
+% - Prediction export reproducibility.
+%
+% EVIDENCE:
+% Summarize the image and label audit and the successful
+% reproduction of the recorded prediction file.
+%
+% INTERPRETATION:
+% The investigated pipeline failures were not supported
+% by the available evidence.
+%
+% CAUTION:
+% Eliminating specific pipeline explanations does not
+% independently prove distribution shift.
+%
+% Preserve the actual historical chronology:
+% the initial audit preceded the later FastCifar baseline.
+
+The first integrity audit preceded FastCifar. It concerned the wide Adam model, not the later 96\% result. An alternative label table had omitted filenames. Restoring them and joining by explicit filename changed neither IDs nor class assignments: all 50,000 decoded images and labels matched the corresponding official CIFAR-10 training entries. Every filename agreed with the ID convention. The audit found no exact duplicates within either course set or across them.
+
+The checkpoint in use was the epoch-98 model, not the best SGD run. Reconstructing its original split and evaluating in inference mode with the same RGB normalization recovered exactly 4,666/5,000. We checked the ten output indices against the class order, matched test IDs to the submission template, and reproduced all 2,000 exported predictions in order. Choosing that checkpoint instead of the strongest early one accounted for 0.94 pp on V5k. Neither a label permutation nor a loss of accuracy during export was evident. These checks establish what was predicted, not whether those predictions were right on the competition images.
+
+
+\subsection{Synthetic Robustness versus Natural Generalization}
+
+% HYPOTHESIS:
+% Differences in image scale, spatial composition,
+% or appearance may contribute to the observed gap.
+%
+% METHODS:
+% Summarize representative experiments involving:
+% - Scale augmentation;
+% - Alternative spatial pooling;
+% - Multi-scale feature extraction;
+% - Consistency regularization;
+% - MixUp and CutMix.
+%
+% PRIMARY EVIDENCE:
+% Use the scale augmentation experiment as the principal
+% example of a successful synthetic intervention with
+% limited transfer to the target-like proxy subset.
+%
+% Suggested comparison:
+% - Synthetic robustness: 92.41% -> 95.28%.
+% - Clean validation: 96.16% -> 96.04%.
+%
+% INTERPRETATION:
+% Robustness to a specified transformation is not
+% equivalent to generalization under natural shift.
+%
+% Avoid claiming that augmentation is generally ineffective.
+
+One possible mismatch was object scale. We resized each development image to sides of 26, 28, 30, 34, 36 and 38 pixels, restoring $32\times32$ by reflection padding or center cropping. Starting from the historical FastCifar checkpoint, we compared eight more epochs of ordinary training with eight epochs that also varied inverse scale between 0.82 and 1.25 with probability 0.65.
+
+Mean accuracy over the six perturbations rose from 92.41\% to 95.28\% with scale jitter, against 92.04\% with ordinary continuation. At side 38 alone, accuracy rose from 88.56\% to 94.96\%. On clean V the corresponding initial, jittered and continued scores were 96.16\%, 96.04\% and 95.96\%. Relative to the initial checkpoint, jitter corrected 18 clean predictions and lost 21. On the 625 images most similar to the target by a feature-based criterion described next, it corrected nine and lost eleven.
+
+Other experiments tested whether pooling discarded spatial evidence or whether predictions should agree across views. A four-stage model with average pooling reached 95.16\% on V. A smaller multiscale model combining feature scales and a Jensen--Shannon consistency penalty reached 93.28\%. Both changed multiple components. MixUp and CutMix \cite{mixup,cutmix} instead varied which images or regions appeared together. Their small clean gains in some runs did not consistently extend to the target-like subset (Appendix~\ref{app:results}). The scale experiment gives the clearest distinction: we learned robustness to the transformation we specified without showing that this was the variation that mattered in the target images.
+
+
+\subsection{Target-Like Validation and Domain Similarity}
+
+% MOTIVATION:
+% Target labels are unavailable, but target images can
+% provide information about differences in appearance
+% and learned feature distributions.
+%
+% METHOD:
+% Explain the domain classifier and the construction
+% of the target-like P625 validation subset.
+%
+% Compare appearance-based and representation-based
+% domain similarity.
+%
+% EVIDENCE:
+% Report the domain-classification results and accuracy
+% trends across domain-similarity quartiles.
+%
+% INTERPRETATION:
+% Different definitions of domain similarity can produce
+% different assessments of difficulty.
+%
+% CAUTION:
+% Domain similarity is not a direct estimate of
+% classification error.
+%
+% P625 is a subset of the development data, not an
+% independent target test set.
+
+We treated image source, rather than object class, as a binary prediction task. A logistic classifier distinguished 2,500 V images from 2,000 unlabeled competition images. For the feature-based score we spatially averaged the final FastCifar feature maps, standardized the coordinates and fitted the classifier with inverse regularization strength 0.1. Five-fold cross-fitting, stratified jointly by source and predicted class, gave each image a score from a classifier fitted without it. The highest-scoring quarter of V defines P625. No competition class labels enter this construction.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Source discrimination (ROC area) and six-view FastCifar accuracy (\%) in independently ordered V quartiles. Q4 is most target-like. Matched AUC balances the comparison by predicted class.}
+\label{tab:source}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Source predictor & AUC & Matched & Q1 & Q2 & Q3 & Q4\\
+\midrule
+Appearance & .579 & .569 & 94.72 & 95.84 & 96.48 & 97.60\\
+Late features & .658 & .644 & 98.24 & 97.60 & 95.52 & 93.28\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:source} shows a reversal. With low-level appearance descriptors, images judged most like the competition were \emph{easier} for FastCifar; with late features, accuracy fell by 4.96 pp from Q1 to Q4. Source discrimination persisted after matching by predicted class, but a source score is not an error probability. P625 contains 583 correct predictions out of 625 and is part of the same development set used to select FastCifar. Its value is as a stress test, not an independent estimate of competition accuracy.
+
+
+\subsection{Error Concentration in Low-Support Regions}
+
+% MOTIVATION:
+% Aggregate accuracy may conceal substantial differences
+% between individual regions of the data distribution.
+%
+% METHOD:
+% Define feature-space support using the appropriate
+% nearest-neighbor similarity measure.
+%
+% Introduce the notation:
+%     s(x) = max similarity to a training representation.
+%
+% Use the exact representation and similarity definition
+% associated with the reported experiment.
+%
+% EVIDENCE:
+% - Lowest-support 10%: 183/250 correct.
+% - Remaining 90%: 2213/2250 correct.
+% - The lowest-support group contains 67 of 104 errors.
+% - Approximately 23% of competition images fall below
+%   the corresponding support threshold.
+%
+% FIGURE:
+% Accuracy as a function of feature-space support.
+%
+% INTERPRETATION:
+% Classification errors are highly concentrated rather
+% than uniformly distributed.
+%
+% CAUTION:
+% The competition images are unlabeled. Low support and
+% prediction disagreement cannot be converted directly
+% into target error rates.
+
+A different question is whether a query has a close counterpart in the fitting set. For this diagnostic we used the wider Airbench 96 network (9,918,776 parameters), not a competition candidate. Let $h(x)$ be its 512-dimensional single-view vector after spatial max pooling and before classification. With $\mu$ the mean of the 45,000 training vectors and $g(x)=(h(x)-\mu)/\|h(x)-\mu\|_2$, define
+\[
+                   s(x)=\max_{i\in\mathrm{fit}} g(x)^\top g(x_i).
+\]
+No class restriction is needed, so the score is also available on unlabeled images. We fixed the cutoff at the tenth percentile of $s$ on V and measured six-view classification separately.
+
+\begin{figure}[htbp]
+\centering\small
+\begin{tabular}{@{}l@{\quad}lr@{}}
+Bottom 10\% & {\color{orange!85!black}\rule{146.40pt}{6pt}} & 73.20\%\\
+Other 90\% & {\color{blue!57!black}\rule{196.71pt}{6pt}} & 98.36\%\\
+\end{tabular}
+\caption{Accuracy on V by nearest-neighbor support. Bar lengths start at zero and use the same scale. The two groups contain 67 and 37 errors, respectively.}
+\label{fig:support}
+\end{figure}
+
+The bottom decile contained 67 of the 104 mistakes: 183/250 correct versus 2,213/2,250 elsewhere (Figure~\ref{fig:support}). The same threshold placed 460/2,000 competition images (23\%) in the low-support group. Four reference models disagreed on 199 of those 460 images, compared with 65 of the other 1,540. This concentration makes sparse regions worth investigating. It does not justify applying the validation error rate to those 460 images: even unanimous predictions may be wrong, and disagreement does not identify which model was right.
+
+
+\subsection{Reconsidering the Validation Protocol}
+
+% MOTIVATION:
+% Random in-distribution splits may place similar
+% visual appearances in both training and validation.
+%
+% METHOD:
+% Explain the class-conditional cluster-based splits.
+%
+% Describe:
+% - Random validation split;
+% - Cluster-based development splits;
+% - Historical held-out set;
+% - External evaluation sets.
+%
+% TABLE:
+% Dataset definitions, sample counts, roles, and
+% potential limitations.
+%
+% TRANSITION:
+% Once errors have been localized to difficult regions,
+% investigate whether reallocating training resources
+% toward difficult examples can improve generalization.
+
+Random sampling can leave near counterparts on both sides of a split. To make visual extrapolation more explicit, we retained R and clustered the remaining images within each class by color, spatial layout and gradients. We withheld entire clusters totaling 250 examples per class. Two seeds generated development sets C1 and C2 with only 68 images in common. This construction tests generalization across the chosen appearance groups; it does not simulate a known target distribution.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Evaluation populations. Subsets are nested, not additional independent samples. Appendix~\ref{app:data} specifies the splits and filtering.}
+\label{tab:sets}
+\begin{tabular}{@{}lrp{.31\linewidth}p{.35\linewidth}@{}}
+\toprule
+Set & Images & Purpose & Limitation\\
+\midrule
+V5k & 5,000 & Early selection & Different fitting partition\\
+V / R & 2,500 each & Development / reserve & Same source; R revisited\\
+P625 & 625 & Target-like stress test & Subset of V\\
+C1 / C2 & 2,500 each & Whole-cluster selection & Descriptor-dependent\\
+$O$ & 9,846 & Filtered official test & Original CIFAR-10 source\\
+$H$ / $N$ & 386 / 9,460 & Hard / remaining in $O$ & Historical model selection\\
+$D_2$ & 9,850 & Filtered CIFAR-10.2 & Separate from competition\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:sets} distinguishes data held out from fitting from data never examined during research. We repeatedly consulted R and the filtered official test $O$ across experiments. In the following comparisons, $H$ denotes images in $O$ missed by at least three of five historical classifiers; $N=O\setminus H$. Neither the bottom support decile nor P625 defines $H$. The first intervention used support itself to allocate additional training exposures.
+
+
+% ============================================================
+% SECTION 4
+% ============================================================
+
+\section{Learning from Hard Examples}
+\label{sec:hard_examples}
+
+% CENTRAL QUESTION:
+% Does an example's observed difficulty imply that
+% additional training on that example will improve
+% generalization?
+
+
+\subsection{Rarity-Based Training Resource Allocation}
+
+% HYPOTHESIS:
+% Underrepresented visual appearances may receive
+% insufficient training exposure.
+%
+% METHOD:
+% Describe class-balanced rarity-based resampling.
+%
+% Explain:
+% - Same-class nearest-neighbor support;
+% - Exclusion of extreme outliers;
+% - Fixed overall exposure budget;
+% - Class-balanced sampling constraints.
+%
+% EVIDENCE:
+% Compare the matched random-sampling control with
+% rarity-based resampling.
+%
+% Report the negative result on the external low-support
+% subset: 74 corrections and 90 regressions.
+%
+% INTERPRETATION:
+% Rarity may predict classification difficulty without
+% predicting the marginal utility of additional training.
+%
+% TRANSITION:
+% Replace rarity as an indirect proxy with an estimate
+% of actual out-of-sample classification difficulty.
+
+If unusual appearances are underlearned because they occur infrequently, repeating them should preferentially help other low-support images. On the C1 fitting set we ranked each image by mean cosine similarity to its 20 nearest \emph{same-class} neighbors, excluding itself. The vectors came from the centered, normalized preclassifier representation of a narrow Airbench 96-small control. Unlike $s(x)$, this statistic uses known training labels and a neighborhood rather than a single match.
+
+Each epoch contained all 45,000 images plus one extra copy of 620 distinct images per class. The control chose those copies uniformly. The rarity arm skipped the most isolated 2\% in each class to limit the influence of extreme outliers, then took the next 620 lowest-support images. Both used 51,200 exposures per epoch for 37 epochs. Thus an improvement could not be attributed simply to more updates or different class proportions.
+
+On the 1,046 images in $O$ below the fixed wide-network support threshold, the rarity arm corrected 74 control errors but introduced 90, reducing correct predictions from 773 to 757. On the remaining 8,800 it gained 51 and lost 36. An aggregate loss of just one prediction concealed a loss of 16 in the intended group. Rarity identified a risk, but the sign of the intervention was opposite to that predicted there. We therefore considered classification difficulty measured directly on unseen examples.
+
+
+\subsection{Out-of-Fold Difficulty Estimation}
+
+% MOTIVATION:
+% Difficulty estimated from training-set predictions
+% may be confounded by memorization.
+%
+% METHOD:
+% Explain the three-fold out-of-fold training protocol.
+%
+% Define the classification margin:
+%
+% m_i = z_{i,y_i} - max_{c != y_i} z_{i,c}.
+%
+% Explain how predictions from multiple training
+% checkpoints are used to identify repeatedly
+% misclassified examples.
+%
+% EVIDENCE:
+% Report the identification of 3,137 repeatedly
+% misclassified training examples.
+%
+% FIGURE:
+% Out-of-fold hard example mining pipeline.
+%
+% CAUTION:
+% Multiple checkpoints from the same fold model are
+% not independent model replications.
+
+Hard-example mining \cite{mining} usually emphasizes mistakes made by a learner. A network that has already fitted almost every training label supplies little variation for this purpose. Instead, we partitioned the 45,000 fitting images into three stratified folds. Each fold network learned from the other 30,000 images, with normalization and whitening estimated there. For each excluded image $i$ and snapshot $t$, we computed the true-class margin
+\[
+ m_i^{(t)}=z^{(t)}_{i,y_i}-\max_{c\ne y_i} z^{(t)}_{i,c},
+ \qquad t\in\{12,15,18\},
+\]
+where $z$ denotes the out-of-fold (OOF) logits. A negative margin means at least one rival outranks the truth.
+
+\begin{figure}[htbp]
+\centering\small
+\begin{tabular}{@{}ccc@{}}
+Fit folds & Score excluded fold & Snapshots (epochs)\\
+\midrule
+2 and 3 & 1 (15,000) & 12, 15, 18\\
+1 and 3 & 2 (15,000) & 12, 15, 18\\
+1 and 2 & 3 (15,000) & 12, 15, 18\\
+\end{tabular}
+
+\smallskip
+$\downarrow$\quad Join by image ID; count incorrect first choices\quad$\downarrow$
+
+\smallskip
+\fbox{0: 38,910}\quad\fbox{1: 2,953}\quad
+$\underbrace{\text{\fbox{2: 1,118}\quad\fbox{3: 2,019}}}_{\text{3,137 repeated errors}}$
+\caption{OOF mining on the C1 fitting pool. Each image is scored three times by one network that did not train on it.}
+\label{fig:oof}
+\end{figure}
+
+As Figure~\ref{fig:oof} shows, 3,137 examples were missed at least twice. The three observations share a training trajectory: they measure persistence across checkpoints, not reproducibility across independent fits.
+
+
+\subsection{Difficulty-Aware Weighting and Targeted Training}
+
+% METHOD:
+% Describe the weighting scheme for ordinary, borderline,
+% and repeatedly misclassified training examples.
+%
+% Explain the treatment of extreme hard examples
+% and the preservation of class balance.
+%
+% Introduce a weighted empirical risk objective:
+%
+% L(theta) = sum_i w_i * CE(f_theta(x_i), y_i).
+%
+% Specify the actual normalization and sampling procedure
+% used by each reported experiment.
+%
+% Distinguish loss weighting from repeated sampling.
+%
+% EVIDENCE:
+% Compare uniform training, rarity-based resampling,
+% and out-of-fold difficulty-aware training.
+%
+% TABLE:
+% Development accuracy, held-out accuracy,
+% external accuracy, and external hard-set performance.
+
+We changed the loss while retaining the control's exact list of extra copies. The raw multiplier $a_i$ was 1.70 for repeated errors, except for 225 examples whose margins were below $-2$ at all three checkpoints. These received 1.00 as a precaution, not a declaration of bad labels. Among the remaining non-repeated examples, one miss or a final margin below 1 gave 1.30; all others received 1.00. With $d_i$ the number of occurrences per epoch and $\mathcal B$ a minibatch of draws, we used
+\[
+ w_i=\frac{5{,}120\,a_i}{\sum_{j:y_j=y_i}d_j a_j},\qquad
+ L_{\mathcal B}(\theta)=\sum_{i\in\mathcal B}w_i\,\mathrm{CE}_{0.2}(f_\theta(x_i),y_i).
+\]
+The subscript denotes label smoothing. The loss was summed, with the same class mass per epoch as the control. In contrast, changing which images are repeated also changes the views seen and the mixture of images that determines batch statistics.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Correct predictions with a fixed C1 training budget. The last column reevaluates the 3,137 mined training images after fitting.}
+\label{tab:weights}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Allocation & C1 / 2,500 & R / 2,500 & $O$ / 9,846 & $H$ / 386 & Fit hard\\
+\midrule
+Uniform extra copies & 2,374 & 2,406 & 9,403 & 82 & 3,074\\
+Rare extra copies & 2,369 & 2,391 & 9,402 & 86 & 3,096\\
+Uniform + OOF weights & 2,370 & 2,392 & 9,410 & 86 & 3,089\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+OOF weighting gained seven correct predictions on $O$ but lost 14 on R (Table~\ref{tab:weights}). On $H$, 40 corrections were offset by 36 regressions. The small net change left open whether a stronger intervention would help by closing the remaining training errors.
+
+
+\subsection{Fitting Hard Examples versus Generalizing from Them}
+
+% MOTIVATION:
+% Determine whether identified hard examples remain
+% difficult because they are insufficiently fitted.
+%
+% METHODS:
+% Summarize representative targeted refinement
+% experiments involving:
+% - Increased hard-example exposure;
+% - Competitor-class margin objectives;
+% - Difficulty-specific augmentation;
+% - Alternative optimization strategies.
+%
+% PRIMARY EVIDENCE:
+% A representative model correctly classifies all
+% 3,137 identified hard training examples, but only
+% 103 of 386 external hard examples.
+%
+% FIGURE:
+% Contrast hard-training-set accuracy with external
+% hard-set accuracy across representative models.
+%
+% INTERPRETATION:
+% Successful fitting of known difficult examples
+% does not establish transferable improvement.
+
+We tested whether the remaining failures reflected inadequate fit by assigning more loss to repeated OOF errors and to examples unstable under crops. Fragile examples received intact or reflected views rather than further occlusion. One refinement also penalized small margins against a recurrent OOF rival $r$ on 2,906 images, adding $0.2\,\mathrm{softplus}(1.5+z_r-z_y)$, and gradually reduced the strength of additional transformations. A separate run trained from scratch. A sharpness-aware minimization (SAM) variant \cite{sam} recomputed the gradient after a weight perturbation of radius 0.05 on the same batch.
+
+\begin{figure}[htbp]
+\centering\small
+\begin{tabular}{@{}lrlrl@{}}
+& \multicolumn{2}{c}{Mined fit set / 3,137} & \multicolumn{2}{c}{External $H$ / 386}\\
+\midrule
+Uniform & 3,074 & {\color{blue!57!black}\rule{90.15pt}{6pt}} & 82 & \makebox[92pt][l]{{\color{orange!85!black}\rule{19.54pt}{6pt}}}\\
+OOF weighting & 3,089 & {\color{blue!57!black}\rule{90.59pt}{6pt}} & 86 & \makebox[92pt][l]{{\color{orange!85!black}\rule{20.50pt}{6pt}}}\\
+Targeted refinement & 3,137 & {\color{blue!57!black}\rule{92.00pt}{6pt}} & 92 & \makebox[92pt][l]{{\color{orange!85!black}\rule{21.93pt}{6pt}}}\\
+Margin + views & 3,137 & {\color{blue!57!black}\rule{92.00pt}{6pt}} & 103 & \makebox[92pt][l]{{\color{orange!85!black}\rule{24.55pt}{6pt}}}\\
+From scratch & 3,137 & {\color{blue!57!black}\rule{92.00pt}{6pt}} & 92 & \makebox[92pt][l]{{\color{orange!85!black}\rule{21.93pt}{6pt}}}\\
+Margin + views + SAM & 3,137 & {\color{blue!57!black}\rule{92.00pt}{6pt}} & 95 & \makebox[92pt][l]{{\color{orange!85!black}\rule{22.64pt}{6pt}}}\\
+\end{tabular}
+\caption{Fraction correct on two distinct hard populations, each plotted on a 0--100\% scale. The training list is known during refinement; $H$ is excluded from fitting.}
+\label{fig:fit}
+\end{figure}
+
+Four variants classified all 3,137 mined examples correctly (Figure~\ref{fig:fit}). Yet the margin-and-views variant classified only 103/386 (26.68\%) of $H$ correctly. Against OOF weighting it gained 62 and lost 45 on $H$; SAM then gained 31 and lost 39 relative to that variant. Perfect fit was compatible with quite different mistakes. The gap between columns is not an estimate of a memorization effect: different rules selected the two populations. The more informative observation is that eliminating the last training mistakes did not order the models reliably on unseen examples.
+
+
+\subsection{Controlled Replay and Iterative Error Mining}
+
+% MOTIVATION:
+% Separate the effect of additional hard-example
+% exposure from ordinary continued optimization.
+%
+% METHOD:
+% Describe the matched replay experiment:
+% - Shared initialization;
+% - Equal optimization steps;
+% - Matched class composition;
+% - Different proportions of hard-example exposure.
+%
+% Introduce the iterative out-of-fold error refresh
+% procedure and competitor-margin objective.
+%
+% EVIDENCE:
+% - Initial replay improves the external hard-set count
+%   from 84 to 94 relative to matched uniform replay.
+% - Subsequent iterative refinement reduces training
+%   errors from 25 to 1.
+% - The selected iterative model obtains 87 correct
+%   external hard examples, compared with the earlier 94.
+%
+% INTERPRETATION:
+% Repeatedly updating and fitting an error list does not
+% necessarily produce cumulative generalization gains.
+%
+% Discuss the instability of the mined error population.
+%
+% CAUTION:
+% Distinguish the separate 2,865-example replay pool
+% from the earlier 3,137-example hard-example pool.
+
+Continued optimization alone can change many decisions. To isolate the effect of allocating updates, we restarted two branches from the same 96-small checkpoint on C2. Here the pool contained \emph{2,865} mistakes from the epoch-18 OOF prediction alone, not the 3,137 repeated errors on C1. Each branch took 90 updates of 400 images, 40 per class, with matched class order and augmentation. Uniform sampling drew 2,323 mistakes incidentally. Replay reserved ten positions per class per batch for mistakes, drawing 9,000 in total and no image more than eight times from that pool.
+
+Uniform continuation improved $H$ from 80 to 84 correct; targeted replay reached 94. Relative to uniform training, 27 images improved and 17 deteriorated (two-sided exact paired $p=0.174$). On C2 the change was only 2,364 to 2,366. The ten-image advantage warranted a test of repeated replay but did not by itself establish a stable benefit.
+
+We refreshed the error list with nested folds. For example, when fold 1 was excluded, a learner fitted on fold 2 identified errors in fold 3 and vice versa. The updated outer learner then scored fold 1. This prevented the held-out fold from contributing to its own mining procedure. Rebuilding the original fold learners already changed 1,387 memberships: 708 errors disappeared and 679 appeared, leaving 2,836 errors. The Jaccard similarity of the old and rebuilt sets was $2{,}157/3{,}544=60.9\%$.
+
+Five rounds varied replay quotas, views and the penalty on the OOF competitor. Round two used 15\% mistake draws and added $0.35\,\mathbf{1}\{r\ne y\}\mathrm{softplus}(1+z_r-z_y)$. It won the development comparison with 19/108 hard cases correct. Training errors declined from 25 to 13 by that round and to one by round five. The \emph{selected} round scored 87 on $H$, gaining 12 and losing 19 against the earlier 94. Against balanced continuation from its immediate parent it gained four on $H$ but lost 22 on $N$. Repeated mining improved fit, while even the direction of the external comparison depended on the control.
+
+
+\subsection{Summary: Difficulty Is Not Training Utility}
+
+% SYNTHESIS:
+% Distinguish three concepts:
+%
+% 1. Difficulty observed during fitting.
+% 2. Difficulty observed out of sample.
+% 3. Marginal generalization benefit from additional
+%    training resources.
+%
+% Explain why the first two quantities do not
+% automatically identify the third.
+%
+% TRANSITION:
+% If additional exposure does not reliably solve
+% persistent errors, investigate whether the limitation
+% lies in learned representations or decision-making.
+
+A high training loss asks whether an example is fitted now. A negative OOF margin asks whether a learner can predict it without seeing it. Neither measures how much replacing another training draw with this example would change performance on future images. Under a fixed budget the displaced draw matters: the gain on one region can come at a cost elsewhere. The matched comparisons gave little reason to expect that simply exhausting the error list would solve the transfer problem. They left two possibilities open: the network might represent the image in a misleading way, or it might already encode evidence that the final decision fails to use.
+
+
+% ============================================================
+% SECTION 5
+% ============================================================
+
+\section{Understanding Persistent Classification Errors}
+\label{sec:persistent_errors}
+
+% CENTRAL QUESTION:
+% Why do certain classification errors persist despite
+% successful fitting of difficult training examples?
+%
+% ORGANIZATION:
+% Present representation-level and decision-level
+% explanations as competing or complementary hypotheses.
+%
+% Do not describe the experimental variants as a
+% strictly sequential list of model modifications.
+
+We examined the same errors from both perspectives. Retrieval asks which training images are accessible under a particular feature metric. Re-ranking asks whether the evidence available at prediction time can distinguish the right alternative from a convincing mistake. The two tests need not agree.
+
+
+\subsection{Representation-Level Hypothesis}
+\label{subsec:representation}
+
+
+\subsubsection{Feature-Space Neighborhoods of Persistent Errors}
+
+% HYPOTHESIS:
+% Persistent errors may be associated with representations
+% that place an image near examples of an incorrect class.
+%
+% METHOD:
+% Explain nearest-neighbor retrieval in learned
+% feature spaces.
+%
+% EVIDENCE:
+% Analyze the neighborhood composition of repeatedly
+% misclassified external examples.
+%
+% Compare:
+% - Same-class neighbor availability;
+% - Incorrect-class neighbor concentration;
+% - Neighborhoods of ordinary examples.
+%
+% CAUTION:
+% Association between neighborhood structure and
+% classification error does not establish causation.
+
+For each image in $O$, we retrieved the 20 closest C1 training images by cosine similarity of single-view 96-small control features, centered on the training mean. We separated the 126 images in $H$ missed by all twelve predictions in an early panel from the other 260 in $H$ and the 9,460 in $N$.
+
+Only 5/126 had a nearest neighbor of the true class, compared with 90/260 and 9,239/9,460 in the other groups. Even among 20 neighbors, 115/126 had no true-class match, versus 106/260 and 80/9,460. The median rank of the first such match was 2,843.5, 7 and 1, respectively. For the 126 shared failures, 84.6\% of retrieved neighbors belonged to the plurality class predicted by eight historical models. Many queries thus had a coherent neighborhood, but one organized around the wrong label. Since the panel included related networks, these associations alone cannot tell us whether changing the neighborhood would correct the decision.
+
+
+\subsubsection{Layerwise Evolution of Semantic Neighborhoods}
+
+% MOTIVATION:
+% Determine where class-consistent neighborhoods
+% become less accessible under the chosen feature metric.
+%
+% METHOD:
+% Extract and compare representations from successive
+% convolutional groups and the final pooled representation.
+%
+% EVIDENCE:
+% Among 100 selected persistent-error examples,
+% the number without same-class neighbors changes as:
+%
+%     25 -> 43 -> 94 -> 96.
+%
+% FIGURE:
+% Layerwise neighborhood composition.
+%
+% Include representative individual examples,
+% preferably one successful correction and one
+% persistent failure.
+%
+% INTERPRETATION:
+% Class-consistent neighborhood structure can change
+% substantially across network depth.
+%
+% CAUTION:
+% Do not claim that semantic information is irreversibly
+% destroyed solely on the basis of nearest-neighbor
+% retrieval under a particular metric.
+
+To locate the change in neighborhood composition, we fixed 100 images in $H$ missed by a larger panel of 33 predictions. We examined a single 96-small checkpoint formed by merging five related weight updates. It classified 9,415 images in $O$ and 106 in $H$ correctly. At each convolutional group we concatenated the spatial channel means and one quarter of the channel maxima. At the classifier input we used the actual spatial maxima. At every depth we recomputed the training mean, normalized the descriptors and retrieved the top 20 by cosine similarity.
+
+\begin{figure}[htbp]
+\centering\small
+\begin{tabular}{@{}lrlrl@{}}
+&\multicolumn{2}{c}{No true label}&\multicolumn{2}{c}{All 20 favor rival}\\
+\midrule
+Group 1 & 25 & \makebox[105pt][l]{{\color{blue!57!black}\rule{26.25pt}{6pt}}} & 1 & \makebox[105pt][l]{{\color{orange!85!black}\rule{1.05pt}{6pt}}}\\
+Group 2 & 43 & \makebox[105pt][l]{{\color{blue!57!black}\rule{45.15pt}{6pt}}} & 15 & \makebox[105pt][l]{{\color{orange!85!black}\rule{15.75pt}{6pt}}}\\
+Group 3 & 94 & \makebox[105pt][l]{{\color{blue!57!black}\rule{98.70pt}{6pt}}} & 73 & \makebox[105pt][l]{{\color{orange!85!black}\rule{76.65pt}{6pt}}}\\
+Classifier input & 96 & \makebox[105pt][l]{{\color{blue!57!black}\rule{100.80pt}{6pt}}} & 75 & \makebox[105pt][l]{{\color{orange!85!black}\rule{78.75pt}{6pt}}}\\
+\end{tabular}
+\caption{Queries out of 100 with no true-class neighbor or with all neighbors in the most frequent wrong class among the original five reviewers. The second event is a subset of the first.}
+\label{fig:layers}
+\end{figure}
+
+Most of the change occurred between groups 2 and 3 (Figure~\ref{fig:layers}). For bird \#379, the counts of birds and dogs changed from 6 and 1 to 1 and 19, then 0 and 20. A similarity-based intervention later recovered five birds in group 2 but still predicted dog. In contrast, cat \#7999 moved from twenty frogs at the classifier input to twenty cats under that intervention, and its prediction changed to cat. These cases show how retrieval can track a correction or change without one. A missing neighbor does not imply irreversible loss of information: the metric, pooling and feature dimension all affect the ordering.
+
+
+\subsubsection{Interventions on Learned Representations}
+
+% MOTIVATION:
+% Test whether modifying representation geometry
+% can improve persistent-error generalization.
+%
+% Select representative interventions from:
+% - Supervised contrastive learning;
+% - Similarity-guided replay;
+% - Layerwise neighborhood regularization;
+% - Spatial evidence modification;
+% - Frequency-domain interventions;
+% - Context and appearance diversification.
+%
+% PRIORITIZE:
+% The matched similar-versus-shuffled replay comparison
+% and the layerwise neighborhood intervention.
+%
+% TABLE:
+% Intervention, intended mechanism, diagnostic outcome,
+% external correction count, and regression count.
+%
+% INTERPRETATION:
+% Improvements in intermediate representation diagnostics
+% do not necessarily produce improvements in final
+% classification performance.
+%
+% Avoid claiming that representation learning as a whole
+% has been ruled out.
+
+The most direct replay comparison held the identities and frequencies of the added images fixed. Each epoch, 620 anchors per class were mixed with reliable same-class images that had no OOF misses. We drew donors from the 16 nearest eligible group-2 neighbors or permuted those very donors within class. With donor fractions between 0.15 and 0.40, matching raised mean pair cosine from 0.166 to 0.440. It therefore changed the intended property even though it did not improve $H$.
+
+A second intervention explicitly rewarded same-class neighbors at group 2 and at the classifier input. For a query $i$, a batch reference bank $B_i$ excluded the query and retained reliable examples with at most one OOF miss. With normalized, centered features $g$ and stopped gradients through the references, the loss at either layer was
+\[
+ -\log\frac{\sum_{j\in B_i:y_j=y_i}\exp(g_i^\top g_j/0.07)}
+                 {\sum_{j\in B_i}\exp(g_i^\top g_j/0.07)}.
+\]
+The mean across layers entered with weight 0.15. Classification required no reference bank at test time.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Paired changes on $H$. Similarity matching is compared with shuffled donors; the other rows use the margin-and-views model (103 correct). Diagnostics refer to the fixed 100 queries where indicated.}
+\label{tab:intervene}
+\begin{tabular}{@{}p{.27\linewidth}p{.39\linewidth}rrr@{}}
+\toprule
+Intervention & Intended change or observation & Fixed & Lost & Hits\\
+\midrule
+Similar donors & Closer pairs; 1/100 recovered & 35 & 45 & 89\\
+Two-layer loss & No pooled match: $95\to91$ & 29 & 37 & 95\\
+Supervised contrast \cite{supcon} & Pull same-label features closer & 37 & 37 & 103\\
+Spatial masking & Suppress influential sites & 34 & 38 & 99\\
+Amplitude mixing & Vary frequency amplitudes & 34 & 41 & 96\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The two-layer loss improved the pooled retrieval count but increased the number without a group-2 match from 52 to 62. It also improved total $O$ hits from 9,409 to 9,415 while losing eight on $H$ (Table~\ref{tab:intervene}). Similar donors likewise gained two on $O$ and lost ten on $H$. These mismatches limit what we can infer from a better intermediate diagnostic. They do not show that other representations or training signals could not improve transfer.
+
+
+\subsection{Decision-Level Hypothesis}
+\label{subsec:decision}
+
+
+\subsubsection{Ground-Truth Candidate Coverage}
+
+% HYPOTHESIS:
+% The correct class may already be represented among
+% plausible alternatives, even when the top prediction
+% is incorrect.
+%
+% METHOD:
+% Analyze the ground-truth rank distribution.
+%
+% EVIDENCE:
+% On the fixed external hard set:
+% - Top-1: 94/386.
+% - Top-2: 286/386.
+% - Top-3: 335/386.
+% - Top-5: 374/386.
+%
+% FIGURE:
+% Ground-truth rank histogram or cumulative coverage curve.
+%
+% Introduce the distinction between candidate coverage
+% and successful candidate selection.
+%
+% CAUTION:
+% Oracle candidate coverage is not achievable accuracy.
+
+A query surrounded by an incorrect class might still receive a useful score for the true one. We examined the C2 replay checkpoint with 94 hits on $H$, using it consistently as the parent for the decision experiments. Write $r_i$ for the rank of $y_i$ in its descending six-view logits. The coverage at $K$ is the fraction with $r_i\leq K$.
+
+\begin{figure}[htbp]
+\centering\small
+\begin{tabular}{@{}l@{\quad}lr@{}}
+Top 1 & {\color{blue!57!black}\rule{54.79pt}{6pt}} & 94/386 (24.35\%)\\
+Top 2 & {\color{blue!57!black}\rule{166.71pt}{6pt}} & 286/386 (74.09\%)\\
+Top 3 & {\color{blue!57!black}\rule{195.27pt}{6pt}} & 335/386 (86.79\%)\\
+Top 5 & {\color{blue!57!black}\rule{218.01pt}{6pt}} & 374/386 (96.89\%)\\
+\end{tabular}
+\caption{Cumulative ground-truth coverage on $H$ for the frozen replay parent. Only the first bar represents its top-1 accuracy.}
+\label{fig:rank}
+\end{figure}
+
+The largest increase in Figure~\ref{fig:rank} comes from admitting the second choice: 192 of the 292 errors had the true label at rank two. At five candidates only 12 images remained uncovered. An oracle could choose correctly among the five on 374 images; a learned rule must identify which of them require a change without observing $r_i$. It must also preserve the 94 correct first choices.
+
+
+\subsubsection{Cross-Model Semantic Feature Alignment}
+
+% MOTIVATION:
+% Train a correction mechanism using out-of-fold errors
+% without relying on memorized training predictions.
+%
+% TECHNICAL PROBLEM:
+% Independently trained networks need not share
+% corresponding feature-channel semantics.
+%
+% METHOD:
+% Describe the transformation of model-specific features
+% into class-indexed semantic evidence.
+%
+% Include:
+% - Classifier-weight projections;
+% - Class-prototype similarities;
+% - Candidate scores and margins;
+% - Multi-view evidence.
+%
+% EVIDENCE:
+% Compare raw-channel agreement with class-space
+% agreement across independently trained models.
+%
+% INTERPRETATION:
+% Semantic alignment improves comparability but does
+% not establish the existence of additional independent
+% information useful for correction.
+
+Training a re-ranker on the parent's own fitted predictions would expose it to very few mistakes. We instead generated candidate evidence on three excluded folds, each scored by a network trained on the other 30,000 examples. The rebuilt models made 2,836 errors. We used all 45,000 OOF predictions to train the re-ranker, including correct predictions that taught it when to leave the winner unchanged. This creates a transfer problem even before changing datasets. A hidden channel in one network need not have the same meaning in another, even if the networks agree on the class.
+
+We expressed each map in its own classifier's coordinates. For class $c$, projecting the local feature $h_{uv}$ onto the classification weight $w_c$ gives a spatial evidence map $w_c^\top h_{uv}$. We summarized its magnitude and spatial distribution, and computed centered cosine similarities to class prototypes from each model's own fitting bank at intermediate and final layers. Logits, probabilities, gaps and the variation and win frequency across six views supplied complementary descriptions of each candidate.
+
+On common C2 development images, mean per-image centered cosine similarity between raw pooled channels of the fold models and the replay parent was 0.373, 0.023 and 0.006. For class logits it was 0.962, 0.961 and 0.962; prototype scores were similarly aligned. Two poorly aligned mirror and shift differences were dropped. Class coordinates made transfer of a shared scoring rule more plausible. Strong agreement, however, could equally reflect redundancy with the original scores.
+
+
+\subsubsection{Candidate Re-Ranking and Selective Correction}
+
+% METHOD:
+% Describe the candidate re-ranking architecture.
+%
+% Include:
+% - Candidate token construction;
+% - Shared candidate scoring;
+% - Attention-based comparison;
+% - Ranking and classification objectives;
+% - Selective correction or gating.
+%
+% Compare candidate sets of size 2, 3, and 5.
+%
+% Define:
+%
+% Delta Accuracy = (Corrections - Regressions) / N.
+%
+% EVIDENCE:
+% The Top-5 correction mechanism produces 17 corrections
+% and 17 regressions on the external hard set.
+%
+% Explain why increased candidate coverage does not
+% translate into increased net accuracy.
+%
+% Discuss the difficulty of recognizing when the
+% original prediction should be preserved.
+%
+% CAUTION:
+% Separate deployable correction rules from oracle
+% procedures that exploit knowledge of hard-set membership.
+
+For each of the top $K$ classes we encoded 14 standardized evidence features, the ten centered logits, and learned class and rank embeddings into a 48-dimensional token. Self-attention \cite{attention} compared each token with the other candidates. A shared network mapped the token, its attended context and their difference to an additive score adjustment. Only covered training examples contributed to the ranking loss. Development comparisons favored an equal mixture of candidate cross-entropy and the mean pairwise penalty $\mathrm{softplus}(0.5+s_j-s_y)$ over incorrect candidates $j$, with a factor of 1.6 when the original winner was wrong.
+
+Let $C$ count wrong-to-right decisions and $L$ right-to-wrong decisions on the same $n$ images. The change in accuracy is
+\[
+               \Delta\mathrm{Acc}=(C-L)/n.
+\]
+Swapping one wrong label for another does not contribute. We evaluated direct re-ranking and a gate that permitted changes only when the original top-two logit gap was small.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Corrections/losses relative to the replay parent. Active gates use development-selected gap cutoffs with the option of never acting excluded.}
+\label{tab:rank}
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+$K$ & Direct $H$ & Direct $O$ & Cutoff & Gated $H$ & Gated $O$\\
+\midrule
+2 & 22/21 & 73/71 & 0.35 & 16/17 & 61/54\\
+3 & 13/17 & 60/61 & 0.75 & 13/17 & 60/61\\
+5 & 17/17 & 60/63 & 0.35 & 13/14 & 50/48\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All 17 direct top-five corrections on $H$ came from rank two. None of the 88 newly accessible truths at ranks three through five became the first choice, and only 77 of 94 previous hits survived. The net result was zero (Table~\ref{tab:rank}). When allowed to decline all corrections, development selection did so for every $K$, preserving 2,366 hits. A rule that consulted membership in $H$ could avoid some damage elsewhere, but computing that membership requires true labels. The gap gate needs no such information.
+
+
+\subsubsection{Residual Decision Correction and Joint Training}
+
+% MOTIVATION:
+% Determine whether candidate truncation and frozen
+% representations limit the correction mechanism.
+%
+% METHOD:
+% Introduce the unrestricted residual logit correction:
+%
+% z_hat = z + lambda * (Delta - mean(Delta)).
+%
+% Describe the controlled comparison between:
+% - Ordinary fine-tuning;
+% - Frozen-backbone residual correction;
+% - Joint backbone and correction-head training;
+% - Jointly trained model with the correction head disabled.
+%
+% EVIDENCE:
+% Report the three-seed comparisons and the matched
+% correction-head on/off results.
+%
+% INTERPRETATION:
+% The additional correction mechanism does not show
+% convincing incremental benefit over ordinary fine-tuning
+% under the investigated configurations.
+%
+% CAUTION:
+% Lack of statistically significant improvement does
+% not establish strict equivalence.
+
+We tested two possible restrictions of the candidate experiment: exclusion of low-ranked classes and a fixed feature extractor. An attention head now scored all ten classes and returned offsets $\Delta$. Centering removed a common shift that cannot affect softmax probabilities:
+\[
+ \widehat z_c=z_c+\lambda\left(\Delta_c-\tfrac{1}{10}\sum_{j=1}^{10}\Delta_j\right).
+\]
+Starting from the same parent, we compared ordinary fine-tuning, a head trained with the backbone frozen, and joint training. The joint loss included OOF and corrected classification terms, uncorrected cross-entropy and distillation from the parent \cite{distill}. We also set $\lambda=0$ on each jointly trained checkpoint, changing only the inference path. The positive scales chosen on development data were 0.5 for the frozen model and 1.5 for the joint model.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Correct predictions on $O$ and $H$ by matched seed. The unchanged parent scored 9,400 and 94. Off and on use the same jointly trained weights.}
+\label{tab:resid}
+\begin{tabular}{@{}lrrr@{\quad}rrr@{}}
+\toprule
+&\multicolumn{3}{c}{$O$ (9,846)}&\multicolumn{3}{c}{$H$ (386)}\\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Seed & 1729 & 2843 & 3911 & 1729 & 2843 & 3911\\
+\midrule
+Fine-tuning & 9,417 & 9,418 & 9,423 & 94 & 92 & 98\\
+Frozen + head & 9,406 & 9,404 & 9,403 & 93 & 92 & 92\\
+Joint, head on & 9,416 & 9,417 & 9,418 & 94 & 92 & 96\\
+Joint, head off & 9,419 & 9,413 & 9,419 & 95 & 94 & 95\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Relative to ordinary fine-tuning, joint training averaged $-0.024$ pp on $O$ (paired 95\% bootstrap interval $[-0.132,0.088]$). Switching on the joint head changed the mean by 0.000 pp $[-0.098,0.112]$. The equal averages conceal changes in both directions within each seed (Table~\ref{tab:resid}). Ordinary continuation thus accounts for much of the improvement over the parent. The on/off comparison gives little evidence of an incremental inference benefit, but the intervals do not establish equivalence.
+
+
+\subsection{Summary: Information Availability versus Usability}
+
+% SYNTHESIS:
+% Distinguish:
+% - Availability of relevant visual information;
+% - Accessibility under a chosen feature representation;
+% - Inclusion of the true class among candidates;
+% - Reliable selection of the correct class;
+% - Preservation of previously correct predictions.
+%
+% Explain how the experiments progressively separated
+% these different requirements.
+%
+% TRANSITION:
+% After numerous interventions produce limited
+% transferable improvement, reconsider whether the
+% persistent-error population itself is an appropriate
+% research target.
+
+A feature can be present in an image without being accessible to cosine retrieval. Likewise a class can survive in a shortlist without the model having evidence that reliably distinguishes it from the winner. Re-ranking added a further requirement: an apparent correction had to justify the risk of overturning a correct prediction. The paired controls exposed that cost even when a diagnostic improved. A remaining question concerned the target of all these interventions. If a particular family of classifiers had defined the difficult images, how persistent would those errors look outside that family?
+
+
+% ============================================================
+% SECTION 6
+% ============================================================
+
+\section{Revisiting the Definition of Difficulty}
+\label{sec:difficulty_definition}
+
+% CENTRAL QUESTION:
+% Are persistent errors intrinsic properties of the
+% examples, or are they partly induced by the models
+% and evaluation procedures used to identify them?
+
+
+\subsection{Model-Dependent Difficulty}
+
+% MOTIVATION:
+% The persistent-error population was constructed
+% using a particular collection of historical models.
+%
+% METHOD:
+% Expand the evaluation panel to include earlier,
+% architecturally different models.
+%
+% EVIDENCE:
+% Among 95 previously persistent errors, 40 are
+% correctly classified by at least one earlier model.
+%
+% Discuss the earlier SGD model that achieves lower
+% overall accuracy but higher hard-set accuracy than
+% several later models.
+%
+% INTERPRETATION:
+% Persistent difficulty is conditional on the
+% model population used to define it.
+%
+% A model can improve aggregate accuracy while
+% developing different systematic errors.
+%
+% CAUTION:
+% Do not interpret the common-error intersection as
+% an estimate of irreducible or Bayes error.
+
+Expanding the panel from 33 to 39 predictions reduced the common-error intersection from 100 images to 97. Of these, 57 received the same incorrect class from every member. Later candidate and residual experiments recovered two more distinct cases, leaving 95 previously persistent failures. These counts track the union of successes across models, not the accuracy of any ensemble.
+
+The historical source investigation reports that adding seven earlier November checkpoints recovered 40 of those 95 images at least once, including 23 of the 57 unanimous failures. The smaller four-stage SGD model alone classified 125/386 on $H$, compared with 72 for historical FastCifar and 94 for the replay parent. Yet its accuracy on all of $O$ was only 93.57\%, below both. The apparent advantage on $H$ is compatible with different error patterns and with how the reviewers were chosen. An intersection of errors among related models is not an estimate of Bayes error.
+
+
+\subsection{Selection Bias in Hard-Example Evaluation}
+
+% MOTIVATION:
+% Evaluating a model on examples selected partly
+% because that model fails can distort comparisons.
+%
+% METHOD:
+% Compare the seven-reviewer and five-reviewer
+% hard-set construction procedures.
+%
+% EVIDENCE:
+% The apparent gain of the same difficulty-aware
+% training method changes from +26 to +4 examples.
+%
+% Include the set decomposition:
+% - Examples exclusive to the first definition;
+% - Shared examples;
+% - Examples exclusive to the second definition.
+%
+% MATHEMATICAL ANALYSIS:
+% Explain how the selection conditions constrain
+% whether the control model is correct.
+%
+% INTERPRETATION:
+% Apparent correction gains can depend substantially
+% on the construction of the evaluation population.
+%
+% CAUTION:
+% The revised five-reviewer population remains
+% conditional on a particular model family.
+
+An earlier definition of the hard set included the uniform control and rarity model among seven reviewers. The revised five-reviewer rule omitted both. Write $e$ for the number of errors among the five, and $c,r\in\{0,1\}$ for the control and rarity error indicators. Then
+\[
+             H_7=\{e+c+r\geq4\},\qquad H=H_5=\{e\geq3\}.
+\]
+For membership in $H_7$ alone, $e$ must be 2 and $c=r=1$. Conversely, membership in $H_5$ alone requires $e=3$ and $c=r=0$. Thus the control cannot lose a correct answer on the first exclusive group or gain one on the second when replaced by a new model.
+
+\begin{table}[htbp]
+\centering\small
+\caption{The same OOF-weighted predictions measured against the same uniform control. Only the membership rule changes.}
+\label{tab:bias}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Population & Images & Control hits & Weighted hits & Net\\
+\midrule
+$H_7\setminus H_5$ & 28 & 0 & 11 & $+11$\\
+$H_7\cap H_5$ & 355 & 51 & 66 & $+15$\\
+$H_5\setminus H_7$ & 31 & 31 & 20 & $-11$\\
+\midrule
+$H_7$ & 383 & 51 & 77 & $+26$\\
+$H_5$ & 386 & 82 & 86 & $+4$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:bias} accounts for the entire 22-image difference. On the shared core, 40 corrections and 25 losses yielded the same gain of 15 under either definition. Replacing the exclusive groups changed $+11$ to $-11$. Omitting the control removes this direct constraint from the revised rule, but the five remaining reviewers still favor particular architectures and training recipes.
+
+
+\subsection{Difficulty under Natural Distribution Shift}
+
+% MOTIVATION:
+% Determine whether the previously studied hard examples
+% represent the errors occurring under a different
+% data collection process.
+%
+% METHOD:
+% Describe the investigation of the competition image
+% source and its relationship to CIFAR-10.2.
+%
+% Explain the use of the separately filtered CIFAR-10.2
+% training archive as an external evaluation source.
+%
+% EVIDENCE:
+% Using the same FastCifar checkpoint:
+%
+% - Filtered official CIFAR-10 test: 95.98%.
+% - Filtered CIFAR-10.2 external set: 86.45%.
+% - Difference: -9.53 percentage points.
+%
+% TABLE:
+% Per-class accuracy across the two sources.
+%
+% FIGURE:
+% Comparison of confusion matrices or class-specific
+% accuracy changes.
+%
+% Highlight the increased automobile-truck confusion
+% and changes in aircraft-related errors.
+%
+% INTERPRETATION:
+% Changing the data source changes both the overall
+% error rate and the structure of classification errors.
+%
+% CAUTION:
+% The two datasets contain different images.
+% Their accuracy difference is not a paired
+% correction/regression measurement.
+%
+% The CIFAR-10.2 external score is not the hidden
+% competition score.
+
+The historical image-source audit compared sets of decoded RGB pixel digests. It reports a match for all 2,000 competition images with the CIFAR-10.2 test archive, but only one match at the same row position. This is documentary evidence about image provenance, not a reconstruction of competition labels or scoring. CIFAR-10.2 was collected as a reproduction of CIFAR-10 \cite{shift}. We used its separate 10,000-image \emph{training} archive as an evaluation set, never as training data for the models compared here. Duplicate filtering retained 9,850 images ($D_2$).
+
+With the same historical FastCifar checkpoint and six views, accuracy was 9,450/9,846 (95.98\%) on $O$ and 8,515/9,850 (86.45\%) on $D_2$. The difference of $-9.53$ pp is a comparison of populations. It cannot be decomposed into paired corrections and regressions because the images differ.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Historical FastCifar recall by true class (\%). Counts use the retained class totals, not a nominal 1,000 images per class.}
+\label{tab:class}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+&\multicolumn{2}{c}{Official $O$}&\multicolumn{2}{c}{CIFAR-10.2 $D_2$}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Class & Hits/total & Recall & Hits/total & Recall\\
+\midrule
+Airplane & 945/980 & 96.43 & 786/996 & 78.92\\
+Automobile & 961/980 & 98.06 & 812/996 & 81.53\\
+Bird & 929/989 & 93.93 & 859/985 & 87.21\\
+Cat & 911/994 & 91.65 & 848/987 & 85.92\\
+Deer & 950/979 & 97.04 & 852/980 & 86.94\\
+Dog & 922/989 & 93.23 & 853/976 & 87.40\\
+Frog & 938/964 & 97.30 & 853/956 & 89.23\\
+Horse & 965/990 & 97.47 & 920/990 & 92.93\\
+Ship & 965/988 & 97.67 & 928/994 & 93.36\\
+Truck & 964/993 & 97.08 & 804/990 & 81.21\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering\small
+\begin{tabular}{@{}l@{\quad}lr@{}}
+Airplane & {\color{orange!85!black}\rule{196.53pt}{6pt}} & 17.51\\
+Automobile & {\color{orange!85!black}\rule{185.56pt}{6pt}} & 16.54\\
+Truck & {\color{orange!85!black}\rule{178.07pt}{6pt}} & 15.87\\
+Deer & {\color{blue!57!black}\rule{113.33pt}{6pt}} & 10.10\\
+Frog & {\color{blue!57!black}\rule{90.64pt}{6pt}} & 8.08\\
+Bird & {\color{blue!57!black}\rule{75.47pt}{6pt}} & 6.73\\
+Dog & {\color{blue!57!black}\rule{65.40pt}{6pt}} & 5.83\\
+Cat & {\color{blue!57!black}\rule{64.34pt}{6pt}} & 5.73\\
+Horse & {\color{blue!57!black}\rule{51.01pt}{6pt}} & 4.55\\
+Ship & {\color{blue!57!black}\rule{48.39pt}{6pt}} & 4.31\\
+\end{tabular}
+\caption{Decrease in recall from $O$ to $D_2$ in percentage points, ordered by magnitude. Values are computed before rounding.}
+\label{fig:class}
+\end{figure}
+
+Every class declined (Table~\ref{tab:class}), but the three largest losses were for airplanes, automobiles and trucks (Figure~\ref{fig:class}). Automobile-to-truck errors rose from 15 to 134 and the reverse direction from 13 to 168. Airplane-to-ship errors rose from 16 to 71; airplane-to-cat errors rose from one to 34. Cat--dog confusion, prominent on $O$, rose from 89 to 143 in both directions combined, far below the 302 combined vehicle confusions on $D_2$. The new source changed which distinctions dominated the errors, not just their frequency.
+
+
+\subsection{From Historical Error Correction to Transferable Gains}
+
+% SYNTHESIS:
+% Explain why repeatedly correcting a fixed historical
+% hard set is insufficient as the primary objective.
+%
+% Introduce a more appropriate evaluation principle:
+%
+% A useful intervention should produce net improvement
+% across relevant data sources, rather than merely
+% correcting errors associated with a selected
+% historical model population.
+%
+% TRANSITION:
+% Return to from-scratch training with the revised
+% evaluation framework and controlled comparisons.
+
+The repeated mistakes on $H$ were useful for testing specific hypotheses about fitting, retrieval and ranking. They were a poor sole criterion for choosing a classifier. The same predictions yielded different apparent gains when reviewers changed, and a different data source emphasized types of error that had been less common in the original test set. We therefore returned to training whole classifiers. We chose checkpoints on course development data and asked separately whether a change produced a net gain on each complete external source. This preserves the diagnostic value of $H$ without letting it stand in for the intended population.
+
+
+% ============================================================
+% SECTION 7
+% ============================================================
+
+\section{Cross-Distribution Evaluation and
+Final Model Selection}
+\label{sec:final_selection}
+
+% CENTRAL QUESTION:
+% Which training configurations produce measurable
+% net improvements across different data sources?
+
+
+\subsection{Revised Experimental Design}
+
+% MOTIVATION:
+% Previous experiments suggest that adding increasingly
+% complex correction mechanisms to existing models
+% is not a reliable path to improved generalization.
+%
+% METHOD:
+% Introduce the final experimental comparison:
+%
+% A: FastCifar.
+% B: FastCifar + AutoAugment.
+% C: Shake-Shake 32d.
+% D: Shake-Shake 32d + AutoAugment.
+% E: Shake-Shake 40d + AutoAugment.
+%
+% Include the historical FastCifar model as a reference.
+%
+% Describe:
+% - Architectural parameter counts;
+% - Training schedules;
+% - Augmentation policies;
+% - Checkpoint selection;
+% - Early-stopping criteria;
+% - Evaluation datasets;
+% - Single-view and six-view inference.
+%
+% Explain which comparisons are matched within
+% architectures and which compare entire training systems.
+%
+% CAUTION:
+% Equal epoch counts do not imply equal computation,
+% optimization steps, or convergence.
+
+We compared FastCifar without and with AutoAugment (A and B), Shake-Shake 26 with initial stage width 32 without and with AutoAugment (C and D), and the wider 40-channel version with AutoAugment (E). The historical 65-epoch FastCifar served as a reference (A0), not the control for B. FastCifar used 4,846,648 parameters, Shake32 used 2,923,162, and Shake40 used 4,561,354.
+
+All five trajectories began from scratch on the same 45,000 course images. The final protocol imposed a 100-epoch ceiling and checked single-view V accuracy every five epochs. Five checks without an improvement of more than 0.1 pp over the patience reference triggered stopping. We retained the highest available eligible accuracy, breaking ties in favor of the earlier epoch. All A--E reached 100 epochs. Shake runs continued their own earlier trajectories; unavailable early weights could not be selected. An auxiliary no-Cutout run stopped early (Appendix~\ref{app:results}).
+
+Both families used crops, reflections, Cutout and Nesterov SGD. FastCifar decayed linearly after warm-up and took 8,800 updates. Shake followed the initial portion of a long cosine schedule through epoch 70, then decayed to zero by epoch 100, taking 35,100 updates. A versus B and C versus D each compare a policy within a training system. Across families the schedules, batch sizes, regularization, compute and potentially the degree of convergence differ. We scored locked checkpoints on V, R, $O$ and $D_2$ using both a single view and the same six-view logit average as before.
+
+
+\subsection{Architecture and Augmentation Interactions}
+
+% HYPOTHESIS:
+% A training augmentation strategy may interact
+% differently with different architectures and
+% optimization recipes.
+%
+% METHOD:
+% Briefly describe AutoAugment and the Shake-Shake
+% residual mechanism.
+%
+% Focus on the rationale for comparing augmentation
+% within each architecture.
+%
+% EVIDENCE:
+% Compare A versus B and C versus D.
+%
+% Report the additional widened Shake-Shake variant.
+%
+% INTERPRETATION:
+% The observed augmentation benefit is conditional
+% on the investigated training system.
+%
+% CAUTION:
+% Do not claim that the architecture alone causes
+% the difference in augmentation effectiveness.
+
+AutoAugment (AA) samples a two-operation subpolicy from 25 published CIFAR policies \cite{aa}. The operations vary geometry or appearance with specified probabilities and magnitudes, after crop and reflection but before Cutout. In a Shake-Shake block \cite{shake}, the residual contribution is $\alpha F_1(x)+(1-\alpha)F_2(x)$ with a uniform draw per image and block. Backpropagation draws an independent coefficient for splitting the gradient. Inference averages the two branches. Since this training rule already introduces randomness, the effect of additional image variation need not match its effect in FastCifar.
+
+At epoch 70, single-view V accuracy favored A over B, 92.48\% to 91.32\%. At epoch 100 B led 95.96\% to 95.20\%, even though its online augmented training accuracy was lower (96.09\% versus 99.51\%). The best eligible C and D scores instead favored the unaugmented system, 95.00\% to 93.84\%. Widening D to E recovered 1.12 pp on V. Without a width-40 arm trained without AA we cannot infer the augmentation effect at that width.
+
+
+\subsection{Cross-Distribution Classification Results}
+
+% PRIMARY RESULTS TABLE:
+%
+% Model                  CIFAR-10     CIFAR-10.2
+% ------------------------------------------------
+% Historical FastCifar     95.98          86.45
+% FastCifar                95.82          86.02
+% FastCifar + AA           96.41          86.97
+% Shake32                  94.86          84.38
+% Shake32 + AA             93.94          84.10
+% Shake40 + AA             94.90          85.16
+%
+% Include development and held-out results where
+% necessary to explain the selection procedure.
+%
+% Clearly identify the inference protocol used.
+%
+% FIGURE:
+% Cross-distribution performance comparison.
+%
+% INTERPRETATION:
+% FastCifar with AutoAugment achieves the strongest
+% observed performance among the evaluated configurations.
+%
+% The final external accuracy remains substantially
+% below the original aspirational target.
+
+Table~\ref{tab:final} separates the single-view selection criterion from six-view reporting. B had the highest development score and the highest observed accuracy on both external sets. The six-view gain over matched FastCifar was larger on $D_2$ than on $O$. E improved over D on both sources, including 104 additional correct predictions on $D_2$, but did not reach either FastCifar control there.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Top-1 accuracy (\%) at the selected epoch. Subscripts count views. Only $V_1$ was used to choose among new systems; A0 used its historical selection rule.}
+\label{tab:final}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Model & Epoch & $V_1$ & $V_6$ & $R_6$ & $O_6$ & $D_{2,6}$\\
+\midrule
+A0 Historical FastCifar & 65 & 95.36 & 96.16 & 96.32 & 95.98 & 86.45\\
+A FastCifar & 95 & 95.24 & 95.80 & 96.24 & 95.82 & 86.02\\
+B FastCifar + AA & 100 & \textbf{95.96} & 96.52 & 96.60 & \textbf{96.41} & \textbf{86.97}\\
+C Shake32 & 100 & 95.00 & 95.16 & 95.28 & 94.86 & 84.38\\
+D Shake32 + AA & 95 & 93.84 & 93.96 & 94.40 & 93.94 & 84.10\\
+E Shake40 + AA & 100 & 94.96 & 95.04 & 95.56 & 94.90 & 85.16\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering\small
+\setlength{\unitlength}{1pt}
+\begin{picture}(376,125)
+\put(35,17){\color{black!20}\line(0,1){100}}\put(35,8){\makebox(0,0){84\%}}
+\put(79,17){\color{black!20}\line(0,1){100}}\put(79,8){\makebox(0,0){86\%}}
+\put(123,17){\color{black!20}\line(0,1){100}}\put(123,8){\makebox(0,0){88\%}}
+\put(167,17){\color{black!20}\line(0,1){100}}\put(167,8){\makebox(0,0){90\%}}
+\put(211,17){\color{black!20}\line(0,1){100}}\put(211,8){\makebox(0,0){92\%}}
+\put(255,17){\color{black!20}\line(0,1){100}}\put(255,8){\makebox(0,0){94\%}}
+\put(299,17){\color{black!20}\line(0,1){100}}\put(299,8){\makebox(0,0){96\%}}
+\put(343,17){\color{black!20}\line(0,1){100}}\put(343,8){\makebox(0,0){98\%}}
+\put(12,109){\makebox(0,0){A0}}\put(88.90,109){\color{black!50}\line(1,0){209.66}}\put(88.90,109){\color{orange!85!black}\circle*{5}}\put(298.56,109){\color{blue!57!black}\circle*{5}}
+\put(12,92){\makebox(0,0){A}}\put(79.44,92){\color{black!50}\line(1,0){215.60}}\put(79.44,92){\color{orange!85!black}\circle*{5}}\put(295.04,92){\color{blue!57!black}\circle*{5}}
+\put(12,75){\makebox(0,0){B}}\put(100.34,75){\color{black!50}\line(1,0){207.68}}\put(100.34,75){\color{orange!85!black}\circle*{5}}\put(308.02,75){\color{blue!57!black}\circle*{5}}
+\put(12,58){\makebox(0,0){C}}\put(43.36,58){\color{black!50}\line(1,0){230.56}}\put(43.36,58){\color{orange!85!black}\circle*{5}}\put(273.92,58){\color{blue!57!black}\circle*{5}}
+\put(12,41){\makebox(0,0){D}}\put(37.20,41){\color{black!50}\line(1,0){216.48}}\put(37.20,41){\color{orange!85!black}\circle*{5}}\put(253.68,41){\color{blue!57!black}\circle*{5}}
+\put(12,24){\makebox(0,0){E}}\put(60.52,24){\color{black!50}\line(1,0){214.28}}\put(60.52,24){\color{orange!85!black}\circle*{5}}\put(274.80,24){\color{blue!57!black}\circle*{5}}
+\end{picture}
+\caption{Six-view accuracy by source: \textcolor{orange!85!black}{CIFAR-10.2} on the left and \textcolor{blue!57!black}{official CIFAR-10} on the right. Each line connects two population estimates for one model, not paired observations.}
+\label{fig:gap}
+\end{figure}
+
+For every system, the separation between sources exceeded the spread among models within either source (Figure~\ref{fig:gap}). B still made 1,283 errors on $D_2$. Reaching the exploratory 95\% target there would require at least 9,358 hits, or 791 more than observed.
+
+
+\subsection{Paired Corrections and Regressions}
+
+% MOTIVATION:
+% Aggregate accuracy differences do not reveal how
+% many predictions were corrected or damaged.
+%
+% METHOD:
+% Define paired correction and regression counts
+% for predictions on the same evaluation images.
+%
+% EVIDENCE:
+% FastCifar + AutoAugment versus matched FastCifar:
+%
+% CIFAR-10.2:
+% - Corrections: 375.
+% - Regressions: 281.
+% - Net improvement: 94.
+% - Accuracy improvement: approximately 0.954 pp.
+%
+% Compare the corresponding Shake32 intervention.
+%
+% FIGURE:
+% Paired corrections and regressions across models.
+%
+% Include statistical uncertainty where available.
+%
+% CAUTION:
+% Image-level paired tests do not capture the full
+% uncertainty associated with training seeds,
+% repeated experimentation, or model selection.
+
+We matched predictions by image within each source. For B versus A on $D_2$, 375 previous errors became correct and 281 previous hits became errors. The net gain was $94/9{,}850$, or 0.954 pp. The 656 changes in correctness are more than six times the net gain. On $O$, 176 corrections and 117 losses gave 0.599 pp. The corresponding Shake32 changes were negative on both sources (Figure~\ref{fig:pairs}).
+
+\begin{figure}[htbp]
+\centering\small
+\begin{tabular}{@{}lrl@{\hspace{1pt}}lrr@{}}
+& \multicolumn{2}{r}{Losses} & \multicolumn{2}{l}{Corrections} & Net\\
+\midrule
+B vs A, $O$ & 117 & \makebox[102pt][r]{{\color{orange!85!black}\rule{31.82pt}{6pt}}} & \makebox[102pt][l]{{\color{blue!57!black}\rule{47.87pt}{6pt}}} & 176 & $+59$\\
+B vs A, $D_2$ & 281 & \makebox[102pt][r]{{\color{orange!85!black}\rule{76.43pt}{6pt}}} & \makebox[102pt][l]{{\color{blue!57!black}\rule{102.00pt}{6pt}}} & 375 & $+94$\\
+D vs C, $O$ & 219 & \makebox[102pt][r]{{\color{orange!85!black}\rule{59.57pt}{6pt}}} & \makebox[102pt][l]{{\color{blue!57!black}\rule{34.82pt}{6pt}}} & 128 & $-91$\\
+D vs C, $D_2$ & 332 & \makebox[102pt][r]{{\color{orange!85!black}\rule{90.30pt}{6pt}}} & \makebox[102pt][l]{{\color{blue!57!black}\rule{82.96pt}{6pt}}} & 305 & $-27$\\
+\end{tabular}
+\caption{Paired six-view outcomes of adding AA. Bars extend from zero at the center; numbers are images. Wrong-to-wrong label changes are excluded.}
+\label{fig:pairs}
+\end{figure}
+
+For $D_2$, the exact paired tests gave $p=0.000276$ for B versus A and $p=0.303$ for D versus C. The difference in gains, $(D-C)-(B-A)$, was $-1.228$ pp (image-level 95\% interval $[-1.931,-0.526]$). These uncertainties condition on the fitted models. The contrast does not isolate architecture from its training recipe or measure variation over new seeds.
+
+The split within $O$ illustrates why net counts matter. D improved on C by nine images on $H$ but lost 100 on $N$. B gained 40 on $H$ and 19 on $N$. Nor did B simply resolve the dominant source-specific confusion: on $D_2$, automobile--truck errors increased from 298 to 301 while airplane--ship errors fell from 102 to 86.
+
+
+\subsection{Final Model Selection}
+
+% Explain why FastCifar with AutoAugment is selected
+% according to the recorded development-set criterion.
+%
+% Summarize:
+% - Compliance with the parameter budget;
+% - Development performance;
+% - In-distribution performance;
+% - Cross-distribution performance;
+% - Absence of an additional correction mechanism.
+%
+% INTERPRETATION:
+% The final selected model is a relatively simple
+% modification of an earlier strong baseline,
+% rather than a combination of all investigated methods.
+%
+% Explain how the preceding negative results informed
+% the evaluation framework and final decision.
+%
+% CAUTION:
+% Distinguish the selected checkpoint, generated
+% submission file, actual competition submission,
+% and verified competition score.
+
+We selected B at epoch 100 because it had the highest recorded single-view V accuracy among the new systems, 2,399/2,500. Its six-view results were 96.60\% on R, 96.41\% on $O$ and 86.97\% on $D_2$. It used 4,846,648 parameters with no specialist, routing rule or additional correction head. The earlier experiments informed how we judged the result: the gain survived comparison with ordinary training on both complete sources, rather than only on a selected list of errors.
+
+A 2,000-row competition prediction file is traceable to the selected weights. Generating that file, uploading it and obtaining a particular leaderboard score are distinct events. The records establish the first only.
+
+
+% ============================================================
+% SECTION 8
+% ============================================================
+
+\section{Discussion}
+\label{sec:discussion}
+
+% PURPOSE:
+% Synthesize the scientific findings rather than
+% repeat the experimental chronology.
+
+
+\subsection{Difficulty, Memorization, and Training Utility}
+
+% Discuss the distinction between:
+% - Observed example difficulty;
+% - Ability to fit known difficult examples;
+% - Ability to generalize from additional exposure.
+%
+% Explain the implications for hard-example mining,
+% curriculum learning, and adaptive sampling.
+%
+% Limit the claims to the investigated empirical setting.
+
+An error list is a measurement of a learner, not a prescription for allocating examples. The distinction is particularly consequential late in training. Once the network fits the entire list, training accuracy can no longer distinguish a model that learned recurring visual structure from one that learned individual exceptions. The OOF results supply an independent warning: rebuilding the fold learners left the number of errors almost unchanged while replacing many of the images.
+
+For a curriculum or adaptive sampler, a more useful question is what improves when an example displaces another draw. The rarity comparison held exposure fixed, the weighting experiment held the draw list fixed, and the replay comparison held the parent and number of updates fixed. These controls address different alternatives. Together they suggest that difficulty alone was an unreliable allocation rule in this setting, even though the first matched replay comparison was favorable on $H$.
+
+
+\subsection{Representation Quality and Decision Reliability}
+
+% Discuss why representation-level improvements
+% and candidate coverage do not automatically
+% produce reliable classification corrections.
+%
+% Connect the neighborhood analysis, candidate
+% re-ranking, and residual-head experiments.
+%
+% Emphasize the importance of preserving correct
+% decisions while correcting incorrect ones.
+
+The retrieval and ranking experiments can be reconciled. A few large class-specific activations may keep a label competitive even when the full feature vector lies near examples of another class. Conversely, a better local neighborhood may leave the relative scores of the two leading classes unchanged. The neighborhood changes in Figure~\ref{fig:layers} and the rank-two concentration in Figure~\ref{fig:rank} are consistent with this distinction, though they do not identify the visual cues used.
+
+A correction rule faces a base-rate problem. The replay parent missed 292 of 386 images on $H$, but only 446 of 9,846 on $O$. Outside $H$, it was wrong on just 154 of 9,460. A rule that changes even a small fraction of correct answers there can erase a substantial gain on $H$. This is why we evaluated the jointly trained backbone with its correction head both enabled and disabled, rather than attributing every improvement over the initial model to the new scores.
+
+
+\subsection{Evaluation Representativeness and Selection Bias}
+
+% Discuss how the measured value of an intervention
+% depends on the evaluation population.
+%
+% Connect:
+% - Random versus cluster-based validation;
+% - Historical hard-set construction;
+% - Model-dependent persistent errors;
+% - Natural distribution shift.
+%
+% Explain why evaluation design is part of the
+% scientific investigation rather than merely a
+% final reporting procedure.
+
+Each split changes the question. Random validation measures average performance under the original sampling scheme. Whole-cluster validation challenges the learner with particular withheld appearances. A reviewer-defined set weights the mistakes of historical models, while a separately collected dataset changes the frequencies of visual situations without reference to those predictions. A gain on one need not transport to another.
+
+Two results show the distinction without relying on a hypothetical explanation of shift. Changing the reviewer rule alone reduced the apparent gain of OOF weighting from 26 to four. Changing the image source while holding FastCifar fixed made vehicle confusions more frequent than cat--dog confusions. The first result is a consequence of conditioning on errors; the second describes the empirical distribution of two collections. They call for different safeguards: exclude the evaluated controls from sample selection, and measure the whole distribution on which performance matters.
+
+
+\subsection{Limitations}
+
+% Explicitly discuss the following limitations:
+%
+% 1. The hidden competition score is not independently
+%    verified in the available research records.
+%
+% 2. Several evaluation datasets were repeatedly
+%    examined during exploratory experimentation.
+%
+% 3. Some comparisons rely on a single training seed.
+%
+% 4. Architectural comparisons do not uniformly control
+%    training computation or optimization schedules.
+%
+% 5. Historical hard sets depend on their reviewer models
+%    and selection thresholds.
+%
+% 6. Feature-space diagnostics depend on representation
+%    extraction and similarity metrics.
+%
+% 7. Some experiments lack complete historical artifacts
+%    or fully isolated ablation controls.
+%
+% 8. The investigation does not establish a complete
+%    causal explanation of the cross-distribution gap.
+%
+% Verify the course's actual submission timeline and
+% permitted use of external evaluation data before
+% making claims about the competition workflow.
+
+No platform receipt ties the selected weights or exported file to a hidden competition score. The course brief lists November 6, 2026 for competition closure and November 9 for the report, and prohibits using other datasets. Much of the exploratory work is dated December 18--20. The available records do not establish an extension or explicit permission for external diagnostics. We describe the external comparisons as research evaluations, not as evidence of an authorized competition workflow or a particular submission date.
+
+Repeated inspection of V, R, $O$, $H$ and later $D_2$ could influence which questions and models were tried next. Locking a checkpoint before scoring limits selection within that comparison; it does not restore independence across the project. Several key comparisons, including the final augmentation pairs, use one training seed. Matching epoch ceilings does not match computation or establish convergence.
+
+The hard sets depend on reviewer membership and vote thresholds. Layerwise results depend on pooling, centering, cosine distance and neighborhood size. Some early trials lack completed logs, source snapshots or one-factor controls, and the original image-source comparison is preserved as a report rather than a complete reproducible pipeline. We cannot isolate the roles of appearance, context, ambiguity or labeling in the source gap.
+
+
+\subsection{Directions for Future Research}
+
+% Identify research directions that follow directly
+% from unresolved findings.
+%
+% Possible directions:
+% - Independent, previously unseen external evaluation;
+% - Multi-seed matched training comparisons;
+% - Better estimation of marginal training-example utility;
+% - More rigorous layerwise representation probes;
+% - Correction mechanisms using genuinely complementary
+%   information;
+% - Class-conditional analysis of natural distribution shift.
+%
+% Clearly distinguish proposed future experiments
+% from experiments already completed.
+
+A prospective replication should fix the training budgets, evaluation populations and selection rule before any new scores are seen. Repeating A/B and C/D with matched seeds and a second, longer budget would help distinguish a policy effect from delayed optimization. A fresh, permitted external sample should remain untouched until those choices are fixed. Vehicle and aircraft confusions provide specific class-conditional outcomes to track alongside total accuracy.
+
+For training utility, one could randomize equally costly replacements within bins of OOF margin and support, then measure their effect on disjoint images rather than on the replayed examples. For representation quality, fixed-capacity probes at each depth could test whether class information remains decodable when cosine retrieval deteriorates. A new correction head should be compared with ordinary fine-tuning and an off switch, ideally using evidence from a genuinely different view or model rather than another transformation of the same logits.
+
+
+% ============================================================
+% SECTION 9
+% ============================================================
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+% Write a concise synthesis of the complete investigation.
+%
+% Suggested logical progression:
+%
+% 1. Establish a strong residual classifier under
+%    the original parameter constraint.
+%
+% 2. Identify the limitations of in-distribution
+%    accuracy as a measure of target generalization.
+%
+% 3. Demonstrate the distinction between fitting
+%    difficult examples and learning transferable
+%    information from them.
+%
+% 4. Explain why representation diagnostics and
+%    candidate availability do not guarantee
+%    successful error correction.
+%
+% 5. Recognize the model-dependent and distribution-dependent
+%    nature of persistent classification errors.
+%
+% 6. Summarize the final cross-distribution comparison
+%    and the evidence supporting model selection.
+%
+% End with the principal scientific insight:
+%
+% Classification improvements should be evaluated
+% not merely by which historical errors disappear,
+% but by whether the intervention produces reliable
+% net gains on relevant unseen data distributions.
+%
+% Do not introduce new experimental results here.
+
+A residual classifier under five million parameters exceeded 96\% on two random same-source samples, yet the same checkpoint lost 9.53 percentage points on a separately collected source. Concentrated errors suggested a natural intervention: devote more training to examples the model found difficult. We could fit every example on a mined list without obtaining comparable accuracy on unseen hard images. Even a shortlist containing most of the true classes offered little net benefit when the model had to decide for itself which answers to change.
+
+The apparent persistence of an error depended both on who reviewed the image and on how the image was sampled. In the final comparison, development selection favored FastCifar with AutoAugment. It improved on its matched control on both complete external sources, a pattern that did not extend to the tested Shake32 recipe. The relevant measure of progress is therefore not how many historical errors disappear in isolation, but whether corrections reliably outnumber newly introduced errors on the unseen distributions of interest.
+
+
+% ============================================================
+% REFERENCES
+% ============================================================
+
+% Include references for all external methods and datasets.
+%
+% Potential reference categories:
+% - Residual Networks.
+% - Airbench / efficient CIFAR training.
+% - Hard Example Mining.
+% - MixUp and CutMix.
+% - Supervised Contrastive Learning.
+% - Sharpness-Aware Minimization.
+% - Shake-Shake Regularization.
+% - AutoAugment.
+% - CIFAR-10.2 and natural distribution shift.
+% - Relevant statistical evaluation methods.
+%
+% Verify bibliographic details against original sources.
+% Do not invent citations.
+
+% \bibliographystyle{plain}
+% \bibliography{references}
+
+\begin{thebibliography}{99}
+\bibitem{cifar} A. Krizhevsky, V. Nair and G. Hinton. \href{https://www.cs.toronto.edu/~kriz/cifar.html}{The CIFAR-10 and CIFAR-100 datasets}. University of Toronto. See also A. Krizhevsky, \emph{Learning Multiple Layers of Features from Tiny Images}, 2009.
+\bibitem{resnet} K. He, X. Zhang, S. Ren and J. Sun. \href{https://arxiv.org/abs/1512.03385}{Deep Residual Learning for Image Recognition}. CVPR, 2016.
+\bibitem{bn} S. Ioffe and C. Szegedy. \href{https://arxiv.org/abs/1502.03167}{Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift}. ICML, 2015.
+\bibitem{se} J. Hu et al. \href{https://arxiv.org/abs/1709.01507}{Squeeze-and-Excitation Networks}. arXiv:1709.01507, 2017.
+\bibitem{adam} D. P. Kingma and J. Ba. \href{https://arxiv.org/abs/1412.6980}{Adam: A Method for Stochastic Optimization}. ICLR, 2015.
+\bibitem{air} K. Jordan. \href{https://arxiv.org/abs/2404.00498}{94\% on CIFAR-10 in 3.29 Seconds on a Single GPU}. arXiv:2404.00498, 2024. \href{https://github.com/KellerJordan/cifar10-airbench}{CIFAR-10 Airbench reference implementations}.
+\bibitem{gelu} D. Hendrycks and K. Gimpel. \href{https://arxiv.org/abs/1606.08415}{Gaussian Error Linear Units (GELUs)}. arXiv:1606.08415, 2016.
+\bibitem{look} M. R. Zhang, J. Lucas, G. Hinton and J. Ba. \href{https://arxiv.org/abs/1907.08610}{Lookahead Optimizer: $k$ Steps Forward, 1 Step Back}. NeurIPS, 2019.
+\bibitem{smooth} C. Szegedy et al. \href{https://arxiv.org/abs/1512.00567}{Rethinking the Inception Architecture for Computer Vision}. CVPR, 2016.
+\bibitem{cutout} T. DeVries and G. W. Taylor. \href{https://arxiv.org/abs/1708.04552}{Improved Regularization of Convolutional Neural Networks with Cutout}. arXiv:1708.04552, 2017.
+\bibitem{mixup} H. Zhang, M. Cisse, Y. N. Dauphin and D. Lopez-Paz. \href{https://arxiv.org/abs/1710.09412}{mixup: Beyond Empirical Risk Minimization}. ICLR, 2018.
+\bibitem{cutmix} S. Yun et al. \href{https://arxiv.org/abs/1905.04899}{CutMix: Regularization Strategy to Train Strong Classifiers with Localizable Features}. ICCV, 2019.
+\bibitem{mining} A. Shrivastava, A. Gupta and R. Girshick. \href{https://arxiv.org/abs/1604.03540}{Training Region-Based Object Detectors with Online Hard Example Mining}. CVPR, 2016.
+\bibitem{sam} P. Foret, A. Kleiner, H. Mobahi and B. Neyshabur. \href{https://arxiv.org/abs/2010.01412}{Sharpness-Aware Minimization for Efficiently Improving Generalization}. ICLR, 2021.
+\bibitem{supcon} P. Khosla et al. \href{https://arxiv.org/abs/2004.11362}{Supervised Contrastive Learning}. NeurIPS, 2020.
+\bibitem{attention} A. Vaswani et al. \href{https://arxiv.org/abs/1706.03762}{Attention Is All You Need}. NeurIPS, 2017.
+\bibitem{distill} G. Hinton, O. Vinyals and J. Dean. \href{https://arxiv.org/abs/1503.02531}{Distilling the Knowledge in a Neural Network}. arXiv:1503.02531, 2015.
+\bibitem{shift} S. Lu, B. Nott, A. Olson, A. Todeschini, H. Vahabi, Y. Carmon and L. Schmidt. \href{https://github.com/modestyachts/cifar-10.2}{Harder or Different? A Closer Look at Distribution Shift in Dataset Reproduction}. ICML Workshop on Uncertainty and Robustness in Deep Learning, 2020.
+\bibitem{aa} E. D. Cubuk, B. Zoph, D. Man\'e, V. Vasudevan and Q. V. Le. \href{https://arxiv.org/abs/1805.09501v3}{AutoAugment: Learning Augmentation Strategies from Data}. arXiv:1805.09501v3, 2019.
+\bibitem{shake} X. Gastaldi. \href{https://arxiv.org/abs/1705.07485}{Shake-Shake Regularization}. arXiv:1705.07485, 2017.
+\bibitem{adamw} I. Loshchilov and F. Hutter. \href{https://arxiv.org/abs/1711.05101}{Decoupled Weight Decay Regularization}. ICLR, 2019.
+\bibitem{mcn} Q. McNemar. \href{https://doi.org/10.1007/BF02295996}{Note on the Sampling Error of the Difference Between Correlated Proportions or Percentages}. \emph{Psychometrika}, 1947.
+\bibitem{boot} B. Efron. \href{https://doi.org/10.1214/aos/1176344552}{Bootstrap Methods: Another Look at the Jackknife}. \emph{The Annals of Statistics}, 1979.
+\end{thebibliography}
+
+
+% ============================================================
+% APPENDICES
+% ============================================================
+
+\appendix
+
+\section{Dataset Definitions and Evaluation Protocols}
+
+% Provide complete definitions of:
+% - V5k;
+% - V and R;
+% - P625;
+% - C1 and C2;
+% - O, H, and N;
+% - CIFAR-10.2 external evaluation set.
+%
+% Include sample counts, filtering rules, split seeds,
+% selection roles, and overlap limitations.
+
+\label{app:data}
+\textbf{Course partitions.} V5k was a non-stratified PyTorch random split with seed 42, reserving 5,000 of 50,000. For V and R we sorted IDs within each class and used a seeded NumPy permutation (42): 250 per class to R, the next 250 to V and 4,500 to fitting. Identical seed numbers do not imply identical partitions. An early fitting manifest contains 2,219 later V images and 2,248 later R images; evaluating that early model on V or R would mix training and test performance. P625 is the top 625 V scores from the late-feature domain classifier (fold seed 2026), not a third holdout.
+
+\textbf{Cluster partitions.} We removed R before clustering the remaining 47,500 images. Reflection-symmetrized descriptors summarized color, normalized grayscale layout and unsigned gradients. Within each class, 64 centers and 25 iterations of $k$-means preceded a seeded subset-sum search over whole clusters to reserve exactly 250 images. C1 (seed 20261219) and C2 (7319) left 45,000 fitting examples each. V and C1 share 140 images. C1's 120 hard development images had at least two misses among its uniform, rarity and weighted classifiers. C2's 108 had at least three misses among four earlier context models. Neither set is the external hard set.
+
+\textbf{External filtering.} We processed the official CIFAR-10 test and CIFAR-10.2 training archives separately. We discarded exact RGB matches in either horizontal orientation to the 50,000 labeled images, the 2,000 competition images or earlier rows of the same archive. On the remaining rows we rejected maximum channel-centered pixel cosine $\geq0.95$, again checking both orientations against the two course banks and earlier external rows. $O$ lost 18 exact-or-reflected matches to competition images and 136 further near matches; $D_2$ lost zero and 150, respectively. Filtering preceded label scoring. This rule need not remove every semantic duplicate, and it is not an exhaustive cross-match between the two external archives.
+
+\textbf{Reviewer panel.} Six-view outputs from Airbench 96, 96-small, a regularized MixUp variant, a flip variant (seed 1409) and historical FastCifar determine $H$ by at least three errors. Its 386 images and $N$'s 9,460 partition $O$. The older seven-model definition also used the C1 control and rarity arm. The 1,046-image low-support subset of $O$ instead uses the wide 96 reference and its V cutoff. The unlabeled competition images provided source information, duplicate checks and export inputs, not supervised targets.
+
+
+\section{Complete Experimental Results}
+
+% Place secondary experiments and comprehensive
+% ablation tables here.
+%
+% Include experiments omitted from the main text
+% for narrative clarity.
+%
+% Organize by research hypothesis rather than
+% commit order whenever possible.
+
+\label{app:results}
+\textbf{Perturbations and readout.} Table~\ref{tab:secondary} separates paired changes in the two nested development populations. The four-stage model (4,055,674 parameters) used a selection score of $0.4\,\mathrm{Acc}(V)+0.6\,\mathrm{Acc}(\mathrm{P625})$. Because P625 is a quarter of V, this assigns it effective weight 0.70. Even under that criterion it scored 570/625, against 583/625 for FastCifar. Removing both the strong views and consistency term from the multiscale system recovered five V hits but lost two on P625 relative to the full system; the consistency term alone cannot be assigned the entire deficit.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Change in correct predictions versus the named control. Nested columns must not be summed. Paired seed results are in the order shown.}
+\label{tab:secondary}
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Intervention & Control & V & P625\\
+\midrule
+Scale jitter & Historical FastCifar & $-3$ & $-2$\\
+Four stages, average pooling & Historical FastCifar & $-25$ & $-13$\\
+Multiscale + consistency & Historical FastCifar & $-72$ & $-33$\\
+No strong views or consistency & Multiscale + consistency & $+5$ & $-2$\\
+MixUp (701, 1409) & Eight-epoch continuation & $-2,+4$ & $-1,-3$\\
+CutMix (2026, 1409) & Matched 65-epoch fits & $+5,+3$ & $-1,+3$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Capacity and context.} The reference Airbench 94, 95, 96 and 96-small recipes reached V/R percentages of 93.68/94.48, 94.44/95.40, 95.84/95.84 and 95.88/96.40. The first two lacked residual shortcuts and the third exceeded the budget. Only the narrow residual version served as the subsequent training platform. In a separate C2 comparison, the control, border-based weighting, style replay and rare-context replay obtained $O/H$ counts of 9,417/83, 9,395/88, 9,399/75 and 9,420/95. The context score used only the outer four-pixel border to predict the labeled class. Weighting atypical examples corrected 39 and lost 23 in the lowest score quintile on $O$, yet lost 22 overall. The border can contain parts of the object, so this result does not isolate reliance on background.
+
+\textbf{Selection and replay.} On one C1 refinement trajectory, selecting for the 120 hard development images instead of all C1 raised their hit count from 27 to 37. On $H$ this exchanged 19 corrections for 18 losses, and on $O$ total hits fell from 9,396 to 9,372. Table~\ref{tab:rounds} shows a related mismatch between training fit and the C2 selection endpoint. Each row includes another 90 updates; the settings vary, so the sequence is not a one-factor dose experiment.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Iterative replay on C2. Fit and OOF count errors on 45,000 images; hard development counts correct out of 108. Round two was selected.}
+\label{tab:rounds}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+Round & Modification & Fit & OOF & Hard & C2 (\%)\\
+\midrule
+Start & Rebuilt fold estimates & 25 & 2,836 & 18 & 94.64\\
+1 & 15\% replay & 16 & 2,803 & 17 & 94.52\\
+2 & Add rival margin & 13 & 2,765 & 19 & 94.40\\
+3 & Add second view & 8 & 2,748 & 17 & 94.52\\
+4 & Class quotas, no margin & 4 & 2,709 & 13 & 94.48\\
+5 & One view, margin, 20\% replay & 1 & 2,745 & 16 & 94.52\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Budget sensitivity.} An earlier 65-epoch FastCifar pair, selected with six-view priority, yielded 9,445 versus 9,451 on $O$ and 8,497 versus 8,555 on $D_2$ without versus with AA. In the latter comparison 325 gains offset 267 losses. This is neither an independent seed replication nor a truncation of the final schedule. The planned 1,800-epoch Shake comparison was discontinued, not completed with a negative result.
+
+The additional Shake32 control C0 used no Cutout, batch 64, initial rate 0.1 and decay $10^{-4}$ without gradient clipping. At epoch 75 its 90.20\% single-view V score surpassed epoch 50 by 0.08 pp, enough to select the checkpoint but insufficient to reset patience. Six-view V/R/$O$/$D_2$ scores were 90.88/92.36/91.03/80.85\%. Differences from C are not attributable to Cutout alone.
+
+
+\section{Architecture and Training Configurations}
+
+% Provide reproducibility details:
+% - Layer specifications;
+% - Parameter counts;
+% - Optimizers;
+% - Learning-rate schedules;
+% - Batch sizes;
+% - Training epochs and optimization steps;
+% - Augmentation settings;
+% - Random seeds;
+% - Inference configurations.
+
+\label{app:config}
+\textbf{Early networks.} All original stage widths and counts are in Table~\ref{tab:early}. Each stage after the first halves spatial resolution at entry. The initial networks used per-channel means $(0.4914,0.4822,0.4465)$ and standard deviations $(0.2470,0.2435,0.2616)$, four-pixel padded random crops, random horizontal flips and seed 42. Batch 256 gave 176 updates per epoch including the partial batch, or 1,760, 5,280 and 17,600 updates for the three SGD schedules. Adam runs used weight decay 0.0005 and epoch-wise cosine decay. The 200-epoch model used 35,200 updates. SE used a reduction factor of 16 with a minimum hidden width of eight.
+
+\textbf{FastCifar.} For A0, A and B the RGB means were $(0.49184,0.48254,0.44682)$ and standard deviations $(0.24705,0.24354,0.26169)$. The unpadded whitening convolution in Figure~\ref{fig:fast} has bias learned for three epochs. The remaining convolutions use padding one; stage pooling rounds down. Batch-normalization scales are fixed. With batch 512, momentum $m=0.85$ and mean cross-entropy, the peak weight rate was $6.8(512)/[1024(1+1/(1-m))]\simeq0.4435$. The decay coefficient was $0.012/6.8$. Normalization offsets used 64 times the rate and one sixty-fourth of the decay. The multiplier increased linearly from 0.2 to 1 over the first tenth of updates, then fell linearly to zero. Every fifth step, the prior averaged state received weight $0.95^5 t^3$ at fractional progress $t$. Label smoothing was 0.2. Reflection padding of four pixels, cropping, half-probability flips and a fully contained $10\times10$ mask were used. Seed 2026 and 88 updates per epoch gave 5,720 steps for A0 and 8,800 for A/B.
+
+\textbf{Mining and refinement.} The 96-small control used the same three widths, batch 1,024, nominal rate 9, momentum 0.85, nominal decay 0.012, 10\% warm-up, alternating flips, four-pixel translation and Cutout 12. The expanded pool gave 1,850 updates; training and extra-copy seeds were 2026 and 2051. The C1 OOF partition used seed 882 and fold training seeds 2026--2028, with 29 full batches per epoch for 18 epochs. The 12-epoch and 24-epoch refinements used batch 512, peak rates 0.025 and 0.06, respectively, and smoothing 0.12. Repeated errors received base weight 2.5 instead of 1, with additions of 1.5 for at least five misses in 18 crop trials and 2 per clean six-view miss among the three comparison models. Weights summed to 4,500 per class before the batch mean. The 24-epoch run (seed 3077, 2,112 updates) used stronger transforms on half the batch, fading over the last six epochs. SAM added a second forward and backward pass per update.
+
+\textbf{C2 controls.} The matched 36,000-draw replay used seed 771 and Nesterov momentum 0.85 with cosine decay from 0.02 to 0.0004, smoothing 0.12, translation three and Cutout eight. Refresh rounds used seeds 1712--1716. Selection ranked hard development hits, then worst-class recall, then total hits. Candidate heads added 16,037 parameters and trained for 20 epochs (seed 4043, batch 512, AdamW \cite{adamw}, decay 0.01, cosine rate 0.002 to 0.0001). The ten-class residual model totaled 4,862,281 parameters. Each seed used five epochs of 90 batches of 500, frozen normalization statistics, backbone Nesterov rate 0.001 and head AdamW rate 0.002 where applicable, decaying by cosine to 5\% of each initial value. The joint loss used distillation temperature two. Positive inference scales were searched over $\{0.25,0.5,1,1.5\}$ across seeds, favoring hard development hits subject to preserving ordinary hits when feasible.
+
+\textbf{Shake and final inference.} A normalized 16-channel $3\times3$ stem precedes three groups of four two-branch blocks at widths $(w,2w,4w)$, $w=32$ or 40. Each branch has two normalized $3\times3$ convolutions. Transition shortcuts concatenate two half-width projections, one spatially shifted. The last two groups downsample at entry; final ReLU and spatial averaging precede the classifier. C--E used seed 2026, batch 128 dropping the tail, momentum 0.9, weight decay 0.001, gradient norm limit five, initial rate 0.01, no smoothing, zero padding in normalized space and boundary-clipped Cutout 16. The cosine phase advanced to $70/1800$ by epoch 70 and then to one by epoch 100. C, D and E resumed after 70, 12 and 3 epochs; their first eligible saved checkpoints were at 70, 15 and 5. AA used a separate random stream. All final models used the same six-view weights; the single view was the unshifted, unreflected image.
+
+
+\section{Additional Representation and Error Analysis}
+
+% Include supplementary:
+% - Layerwise retrieval examples;
+% - Confusion matrices;
+% - Candidate-rank distributions;
+% - Representation similarity measurements;
+% - Persistent-error intersections;
+% - Correction and regression tables.
+
+\label{app:errors}
+\textbf{Retrieval and prediction intersections.} For the merged checkpoint, the mean of five parameter changes relative to the same control was scaled by 1.373 before normalization statistics were recomputed. For bird \#379, bird:dog neighbor counts across the merged model's three groups and classifier input were $6{:}1$, $1{:}19$, $0{:}20$ and $0{:}20$. In another example the two-layer loss changed the final neighborhood of dog \#3149 from 20 deer to 20 dogs and corrected the prediction. Of the 100 failures shared by 33 predictions, only \#7999, \#3149 and \#5326 were recovered on expanding to 39. Subsequent successes on \#1148 and \#716 account for the change from 97 to 95. No single classifier achieved the union of these successes.
+
+\textbf{Alignment and rank.} For fold networks 1--3, intermediate prototype similarities agreed with the replay parent's class scores of the same type at centered cosines 0.964, 0.964 and 0.961; final prototype values were 0.960, 0.962 and 0.963. The exact counts for true ranks 1 through 10 on $H$ were $(94,192,49,29,10,4,2,3,1,2)$. Direct top-five re-ranking recovered $17/280$ covered errors. Enabling the jointly trained residual head instead of disabling it yielded 10/13, 29/25 and 14/15 corrections/losses on $O$, and 3/4, 6/8 and 5/4 on $H$ in the seed order of Table~\ref{tab:resid}.
+
+\textbf{Changes across sources.} Table~\ref{tab:matrix} gives all directional confusions for the same historical model. In particular, class 0 moved toward several classes, whereas most of the additional class~9 errors went to class~1. Table~\ref{tab:one} checks that the source difference also appears without view averaging. Even the largest gain from six views on $D_2$, 129 images for A0, is small relative to the source difference.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Historical FastCifar, six views. Rows are true classes and columns are predictions. Order 0--9: airplane, automobile, bird, cat, deer, dog, frog, horse, ship, truck. Diagonals are hits.}
+\label{tab:matrix}
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+$O$ & 0&1&2&3&4&5&6&7&8&9\\
+\midrule
+0 & \textbf{945} & 0 & 6 & 1 & 2 & 1 & 1 & 0 & 16 & 8\\
+1 & 2 & \textbf{961} & 0 & 0 & 0 & 0 & 0 & 0 & 2 & 15\\
+2 & 11 & 0 & \textbf{929} & 14 & 12 & 11 & 9 & 1 & 2 & 0\\
+3 & 5 & 1 & 8 & \textbf{911} & 9 & 43 & 9 & 3 & 3 & 2\\
+4 & 1 & 0 & 5 & 10 & \textbf{950} & 4 & 4 & 5 & 0 & 0\\
+5 & 1 & 1 & 8 & 46 & 5 & \textbf{922} & 1 & 4 & 0 & 1\\
+6 & 3 & 0 & 8 & 13 & 0 & 1 & \textbf{938} & 0 & 0 & 1\\
+7 & 3 & 0 & 3 & 2 & 7 & 8 & 0 & \textbf{965} & 0 & 2\\
+8 & 13 & 3 & 2 & 2 & 0 & 0 & 1 & 0 & \textbf{965} & 2\\
+9 & 5 & 13 & 0 & 1 & 0 & 1 & 0 & 0 & 9 & \textbf{964}\\
+\midrule
+$D_2$ & 0&1&2&3&4&5&6&7&8&9\\
+\midrule
+0 & \textbf{786} & 13 & 26 & 34 & 6 & 15 & 6 & 10 & 71 & 29\\
+1 & 19 & \textbf{812} & 3 & 13 & 1 & 3 & 0 & 0 & 11 & 134\\
+2 & 21 & 1 & \textbf{859} & 22 & 19 & 20 & 32 & 7 & 0 & 4\\
+3 & 14 & 1 & 10 & \textbf{848} & 5 & 84 & 9 & 7 & 5 & 4\\
+4 & 10 & 0 & 12 & 33 & \textbf{852} & 25 & 9 & 34 & 2 & 3\\
+5 & 6 & 2 & 15 & 59 & 11 & \textbf{853} & 5 & 16 & 6 & 3\\
+6 & 8 & 0 & 10 & 44 & 10 & 18 & \textbf{853} & 4 & 7 & 2\\
+7 & 4 & 1 & 3 & 16 & 20 & 18 & 1 & \textbf{920} & 2 & 5\\
+8 & 24 & 2 & 2 & 7 & 5 & 1 & 3 & 4 & \textbf{928} & 18\\
+9 & 8 & 168 & 0 & 2 & 0 & 0 & 0 & 1 & 7 & \textbf{804}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering\small
+\caption{Single-view external accuracy (\%) and six-view hits. The 95-image intersection is nested within $H$ and both are within $O$.}
+\label{tab:one}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+& A0 & A & B & C & D & E\\
+\midrule
+$O$, single & 95.33 & 95.06 & 95.93 & 94.37 & 93.51 & 94.57\\
+$D_2$, single & 85.14 & 84.80 & 86.35 & 83.82 & 83.91 & 84.74\\
+$O$, six & 9,450 & 9,434 & 9,493 & 9,340 & 9,249 & 9,344\\
+$D_2$, six & 8,515 & 8,473 & 8,567 & 8,311 & 8,284 & 8,388\\
+$H$, six & 72 & 102 & 142 & 106 & 115 & 132\\
+Persistent 95, six & 0 & 4 & 4 & 5 & 12 & 13\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\section{Statistical Analysis}
+
+% Describe the statistical procedures used:
+% - Exact paired McNemar tests;
+% - Paired bootstrap intervals;
+% - Multi-seed comparisons where available.
+%
+% Explain the uncertainty captured by each procedure
+% and the uncertainty that remains unaccounted for.
+
+\label{app:stats}
+For predictions matched by image, let $d_i$ be the new correctness indicator minus the old one. Then $100\bar d$ is the difference in percentage points. Conditional on $m=C+L$ discordant images, the two-sided exact McNemar test \cite{mcn} uses
+\[
+ p=\min\{1,2\Pr[X\leq\min(C,L)]\},\qquad X\sim\mathrm{Binomial}(m,1/2).
+\]
+The null is equal probabilities of the two directions of change. For B versus A and D versus C on $O$ the values were 0.000677 and $1.19\times10^{-6}$, respectively, in opposite directions. For the interaction, we computed $100[(d_i^{D-C})-(d_i^{B-A})]$ on each image and used the sample mean plus or minus 1.96 standard errors. On $O$ the result was $-1.523$ pp $[-2.013,-1.034]$. We did not pair different datasets.
+
+For the residual experiment, each image contributed a vector of three matched-seed differences. We resampled image rows and seed indices independently with replacement, retaining the model pairing within each cell. The 2.5th and 97.5th percentiles of 10,000 bootstrap means (seed 20261220) give descriptive 95\% intervals \cite{boot}. On $H$, joint versus ordinary fine-tuning averaged $-0.173$ pp $[-1.554,1.295]$; joint head on versus off averaged $-0.173$ pp $[-1.641,1.209]$. Three seeds provide little information about the tails of the training distribution.
+
+Image-level tests treat images as independent sampling units conditional on fitted models. They cannot quantify retraining variability, adaptive use of evaluation sets, dependence induced by reviewer selection or generalization to another collection process. The reported tests are exploratory and unadjusted for multiple comparisons.
+
+
+\section{Research History and Reproducibility}
+
+% Provide a concise mapping between major experiments,
+% repository commits, configuration files, and
+% recorded evaluation artifacts.
+%
+% Distinguish:
+% - Confirmed historical motivations;
+% - Evidence-based interpretations;
+% - Retrospective scientific explanations;
+% - Unresolved historical details.
+%
+% Do not turn the main report into a Git history.
+% Use this appendix for provenance and reproducibility.
+
+\label{app:history}
+The reconstruction covers 50 commits reachable from the main tip \texttt{6bee1d6a} and 36 additional local checkpoint commits, representing 52 distinct trees in total. The available remote branch pointed to the same tip. Repeated trees are not repeated experiments. Table~\ref{tab:history} maps the principal evidence to historical versions. Run suffixes identify directories under \path{runs/}; configurations, split manifests, metrics and selection records should be read together. Some outputs and weights are local and are not recoverable from a clean clone alone.
+
+\begin{table}[!htb]
+\centering\small
+\caption{Evidence locations. Version identifiers locate protocols and historical summaries, not necessarily the exact source snapshot at training time.}
+\label{tab:history}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{.22\linewidth}>{\raggedright\arraybackslash}p{.21\linewidth}>{\raggedright\arraybackslash}p{.50\linewidth}@{}}
+\toprule
+Question & Git anchors & Records to check\\
+\midrule
+Training horizon & \texttt{76d083a3}, \texttt{7a56083d} & \path{config.json}, \path{metrics.csv}: \texttt{3da4a105}, \texttt{6d4eb391}, \texttt{885b2bd2}, \texttt{feb73c44}\\
+\addlinespace[3pt]
+Audit and variants & \texttt{076b6c9e}, \texttt{babd746e} & \path{AUDIT_REPORT.md}; \texttt{bb18947d}, \texttt{095cea8c}, \texttt{4898d629}, \texttt{f9d14f15}, \texttt{47e70df5}\\
+\addlinespace[3pt]
+FastCifar and scale & \texttt{f9fb49ba}, \texttt{d1c9a44f} & \texttt{bec509ad}: \path{selection.json} and \path{holdout_result.json}; \path{outputs/private_scale_ablation/ablation.json}\\
+\addlinespace[3pt]
+Source and support & \texttt{b36e9270}, \texttt{33a921c3} & \path{outputs/private_leaderboard_investigation.json}; \texttt{ffae7dc4}: \path{generalization.json}\\
+\addlinespace[3pt]
+Allocation & \texttt{cb6edf53}, \texttt{92918e0a} & \texttt{c58999c2}: \path{official.json}; \texttt{18b94160}: \path{mining.json}, \path{audit/official.csv}\\
+\addlinespace[3pt]
+Representation & \texttt{a4889f2e}, \texttt{609ef7f9}, \texttt{996af4bc} & \texttt{1319a2ef}: \path{neighbor_audit/summary.json}; \texttt{fa3f80f3}: \path{cross_split_39.json} and layer audit\\
+\addlinespace[3pt]
+Replay and refresh & \texttt{8ce27536}, \texttt{996af4bc} & \texttt{76d5e20f}: \path{oof.csv}, \path{hard386.csv}; \texttt{c2c96ef6}: round summaries, \path{selection.json}\\
+\addlinespace[3pt]
+Decision controls & \texttt{60591b5b}, \texttt{0bf37dbe} & \texttt{58b9755c}: \path{features.json}, \path{evaluation.json}; \texttt{0edb4aeb}: \path{lock.json}, \path{results.json}\\
+\addlinespace[3pt]
+Source audit & \texttt{8527201a}, \texttt{c4b0bcd0} & \path{RESEARCH_RETROSPECTIVE.zh-CN.md}, \path{CIFAR102_investigation.html}\\
+\addlinespace[3pt]
+Final selection & \texttt{8e3e362d}, \texttt{f8bd05aa} & \path{paired_100/comparison.json}, per-arm configurations, migrations, metrics and selections; exported predictions\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For the source comparison, the retained-index digests begin \texttt{7c4c5505} for $O$ and \texttt{829eddf5} for $D_2$. These identify row membership and order, which are necessary for reproducible paired counts. The historical merged model is recorded under \texttt{3dc264a8}; the context and earlier paired comparisons are under \texttt{004a7abe} and \path{paired_v1}, respectively.
+
+The 65-epoch reference, C2 replay parent and final B checkpoint have distinct SHA-256 prefixes \texttt{c529e89d}, \texttt{0389806a} and \texttt{6d725fa8}. The 2,000-row \path{submission_B_FastCifar_AutoAugment.csv} has prefix \texttt{4f085df4}, matching the evaluation record. The generic submission file is different. These identifiers allow the prediction lineage to be checked without inferring an upload.
+
+The assignment, contemporaneous audit and recorded selection rules document the original objective, pipeline concern and development criteria. The contrast between representation and decision hypotheses is an interpretation of overlapping studies, informed by \path{RESEARCH_EVOLUTION.md} and checked against the experimental records. It does not date the first proposal of each idea. The exact order of some exploratory branches, reasons for interrupted schedules, raw outputs behind all historical source comparisons and leaderboard outcomes remain unresolved.
+
+
+\end{document}
